@@ -137,7 +137,7 @@ pub fn build_with(
         None => vec![],
     };
     quiet_log(&mut config);
-    drop_localhost_dns(&mut config);
+    sanitize_tun_dns(&mut config);
 
     let port = free_port()?;
     let socks = SocketAddr::from(([127, 0, 0, 1], port));
@@ -174,6 +174,9 @@ pub fn build_with(
     }
 
     let mut bypass = vec![];
+    // Pre-resolve DoH/DoT/DoQ hostnames from `dns.servers` not yet in `dns.hosts`,
+    // so xray never calls the OS resolver (which points at the TUN) to bootstrap DNS.
+    let dns_hosts = missing_dns_hosts(&config);
     let Some(outbounds) = config["outbounds"].as_array_mut() else {
         bail!("config has no outbounds");
     };
@@ -182,10 +185,9 @@ pub fn build_with(
     let mut names: Vec<String> = outbounds
         .iter()
         .filter(|ob| !SERVICE_PROTOCOLS.contains(&ob["protocol"].as_str().unwrap_or_default()) && ob["protocol"] != "blackhole")
-        .flat_map(|ob| endpoints_of(&ob["settings"]))
-        .filter_map(|ep| ep["address"].as_str())
+        .flat_map(outbound_hosts)
+        .chain(dns_hosts.iter().cloned())
         .filter(|a| a.parse::<IpAddr>().is_err())
-        .map(String::from)
         .collect();
     names.sort();
     names.dedup();
@@ -203,6 +205,7 @@ pub fn build_with(
             Err(e) => drop(failed.insert(name, e)),
         }
     }
+    insert_resolved_dns_hosts(&mut config, &dns_hosts, &resolved);
     if !failed.is_empty() {
         drop_unresolved_nodes(&mut config, &failed, &mut warnings);
     }
@@ -228,6 +231,20 @@ pub fn build_with(
                 ob["streamSettings"]["sockopt"] = json!({});
             }
             ob["streamSettings"]["sockopt"]["interface"] = json!(iface);
+        }
+        // xhttp split download can dial a separate endpoint/streamSettings.
+        if let Some(dl) = ob
+            .get_mut("streamSettings")
+            .and_then(|s| s.get_mut("xhttpSettings"))
+            .and_then(|x| x.get_mut("extra"))
+            .and_then(|e| e.get_mut("downloadSettings"))
+            .filter(|d| d.is_object())
+            && dl["sockopt"]["dialerProxy"].is_null()
+        {
+            if !dl["sockopt"].is_object() {
+                dl["sockopt"] = json!({});
+            }
+            dl["sockopt"]["interface"] = json!(iface);
         }
         if SERVICE_PROTOCOLS.contains(&protocol.as_str()) {
             continue;
@@ -299,20 +316,162 @@ fn quiet_log(config: &mut Value) {
     }
 }
 
-/// Drops `localhost` from `dns.servers` when other servers are configured.
-/// In TUN mode the OS resolver points at the TUN itself, so falling back to
-/// `localhost` on NXDOMAIN or empty answers (e.g. a domain without A records)
-/// loops back into xray's `dns` outbound until the query times out.
-fn drop_localhost_dns(config: &mut Value) {
-    let Some(servers) = config["dns"]["servers"].as_array_mut() else { return };
-    let is_localhost = |v: &Value| {
-        v.as_str()
-            .or_else(|| v.get("address").and_then(Value::as_str))
-            .is_some_and(|a| a.eq_ignore_ascii_case("localhost"))
-    };
-    if servers.iter().any(|s| !is_localhost(s)) {
-        servers.retain(|s| !is_localhost(s));
+/// Fallback DNS servers used when a config has none (e.g. share links) or
+/// only local/loopback entries. Pure IP DoH requires no OS DNS lookup and goes
+/// through xray's own routing instead of the TUN's OS resolver.
+const FALLBACK_DNS_SERVERS: &[&str] = &["https://1.1.1.1/dns-query", "https://9.9.9.9/dns-query"];
+
+/// Prevents xray's internal DNS from ever calling back into the OS resolver
+/// or raw OS sockets (which point into the TUN and cause a CPU-burning loop
+/// when the proxy is unreachable or `domainStrategy` is `IPIfNonMatch`):
+/// - rewrites `+local` schemes (`https+local://`, `tcp+local://`, `quic+local://`)
+///   to their routed counterparts so they obey `sockopt.interface` and routing;
+/// - drops `localhost` and any loopback IP (`127.0.0.0/8`, `::1`) entries;
+/// - installs [`FALLBACK_DNS_SERVERS`] whenever `dns.servers` is absent or empty.
+fn sanitize_tun_dns(config: &mut Value) {
+    if !config["dns"].is_object() {
+        config["dns"] = json!({});
     }
+    if let Some(servers) = config["dns"]["servers"].as_array_mut() {
+        for entry in servers.iter_mut() {
+            rewrite_plus_local(entry);
+        }
+        servers.retain(|s| !is_loopback_dns(s));
+        if servers.is_empty() {
+            *servers = FALLBACK_DNS_SERVERS.iter().map(|s| json!(s)).collect();
+        }
+    } else {
+        config["dns"]["servers"] = json!(FALLBACK_DNS_SERVERS);
+    }
+}
+
+fn rewrite_plus_local(entry: &mut Value) {
+    let rewrite = |s: &str| -> Option<String> {
+        let lower = s.to_ascii_lowercase();
+        for (from, to) in [
+            ("https+local://", "https://"),
+            ("tcp+local://", "tcp://"),
+            ("quic+local://", "quic://"),
+        ] {
+            if lower.starts_with(from) {
+                return Some(format!("{to}{}", &s[from.len()..]));
+            }
+        }
+        None
+    };
+    if let Some(s) = entry.as_str().and_then(rewrite) {
+        *entry = json!(s);
+    } else if let Some(s) = entry.get("address").and_then(Value::as_str).and_then(rewrite) {
+        entry["address"] = json!(s);
+    }
+}
+
+fn dns_entry_host(v: &Value) -> Option<&str> {
+    let raw = v.as_str().or_else(|| v.get("address").and_then(Value::as_str))?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let without_scheme = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest)
+    } else if authority.matches(':').count() == 1 {
+        authority.split(':').next().unwrap_or(authority)
+    } else {
+        authority
+    };
+    (!host.is_empty()).then_some(host)
+}
+
+fn is_loopback_dns(v: &Value) -> bool {
+    let Some(host) = dns_entry_host(v) else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Hostnames used by `dns.servers` (e.g. `https://dns.google/dns-query`) that
+/// are not IP literals and do not yet have a static entry in `dns.hosts`.
+fn missing_dns_hosts(config: &Value) -> Vec<String> {
+    let existing: Vec<String> = config["dns"]["hosts"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
+    let mut hosts: Vec<String> = config["dns"]["servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(dns_entry_host)
+        .filter(|h| {
+            !h.eq_ignore_ascii_case("localhost")
+                && !h.eq_ignore_ascii_case("fakedns")
+                && h.parse::<IpAddr>().is_err()
+                && !existing.iter().any(|e| e == &h.to_ascii_lowercase())
+        })
+        .map(String::from)
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    hosts
+}
+
+fn insert_resolved_dns_hosts(config: &mut Value, dns_hosts: &[String], resolved: &HashMap<String, IpAddr>) {
+    if dns_hosts.is_empty() {
+        return;
+    }
+    if !config["dns"].is_object() {
+        config["dns"] = json!({});
+    }
+    if !config["dns"]["hosts"].is_object() {
+        config["dns"]["hosts"] = json!({});
+    }
+    let Some(map) = config["dns"]["hosts"].as_object_mut() else { return };
+    for host in dns_hosts {
+        if let Some(ip) = resolved.get(host) {
+            map.insert(host.clone(), json!([ip.to_string()]));
+        }
+    }
+}
+
+/// Extracts `(host, port)` from a `host:port` or `[ipv6]:port` endpoint string.
+fn split_endpoint(ep: &str) -> Option<(&str, &str)> {
+    let ep = ep.trim();
+    if let Some(rest) = ep.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = after.strip_prefix(':')?;
+        Some((host, port))
+    } else {
+        let (host, port) = ep.rsplit_once(':')?;
+        (!host.contains(':')).then_some((host, port))
+    }
+}
+
+/// All hostnames/IPs an outbound may dial directly.
+fn outbound_hosts(ob: &Value) -> Vec<String> {
+    let mut hosts: Vec<String> = endpoints_of(&ob["settings"])
+        .into_iter()
+        .filter_map(|ep| ep["address"].as_str())
+        .map(String::from)
+        .collect();
+    if let Some(peers) = ob["settings"]["peers"].as_array() {
+        for peer in peers {
+            if let Some((host, _)) = peer["endpoint"].as_str().and_then(split_endpoint) {
+                hosts.push(host.to_string());
+            }
+        }
+    }
+    if let Some(addr) = ob["streamSettings"]["xhttpSettings"]["extra"]["downloadSettings"]["address"]
+        .as_str()
+        .filter(|a| !a.is_empty())
+    {
+        hosts.push(addr.to_string());
+    }
+    hosts
 }
 
 /// An outbound's servers: vnext (vless/vmess), servers (trojan/ss/socks), or
@@ -348,6 +507,52 @@ fn pin_endpoints(
                 let ip = resolve(&addr)?;
                 ep["address"] = json!(ip.to_string());
                 first_name.get_or_insert(addr);
+                ip
+            }
+        };
+        bypass.push(ip);
+    }
+
+    // WireGuard outbounds put their server in `settings.peers[].endpoint`.
+    if let Some(peers) = settings.get_mut("peers").and_then(Value::as_array_mut) {
+        for peer in peers {
+            let Some(ep_str) = peer["endpoint"].as_str().map(str::to_string) else { continue };
+            let Some((host, port)) = split_endpoint(&ep_str) else { continue };
+            let ip = match host.parse::<IpAddr>() {
+                Ok(ip) => ip,
+                Err(_) => {
+                    let ip = resolve(host)?;
+                    let formatted = match ip {
+                        IpAddr::V4(v4) => format!("{v4}:{port}"),
+                        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+                    };
+                    peer["endpoint"] = json!(formatted);
+                    ip
+                }
+            };
+            bypass.push(ip);
+        }
+    }
+
+    // xhttp split download can target a separate server address.
+    if let Some(dl) = ob
+        .get_mut("streamSettings")
+        .and_then(|s| s.get_mut("xhttpSettings"))
+        .and_then(|x| x.get_mut("extra"))
+        .and_then(|e| e.get_mut("downloadSettings"))
+        .filter(|d| d.is_object())
+        && let Some(addr) = dl["address"].as_str().filter(|a| !a.is_empty()).map(str::to_string)
+    {
+        let ip = match addr.parse::<IpAddr>() {
+            Ok(ip) => ip,
+            Err(_) => {
+                let ip = resolve(&addr)?;
+                dl["address"] = json!(ip.to_string());
+                for key in ["tlsSettings", "realitySettings"] {
+                    if dl[key].is_object() && dl[key]["serverName"].as_str().unwrap_or_default().is_empty() {
+                        dl[key]["serverName"] = json!(addr);
+                    }
+                }
                 ip
             }
         };
@@ -569,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn drops_localhost_dns_fallback_when_other_servers_exist() {
+    fn sanitizes_tun_dns_against_loops() {
         let with_dns = |servers: Value| {
             server(json!({
                 "outbounds": [{"tag": "proxy", "protocol": "vless",
@@ -580,17 +785,109 @@ mod tests {
         let rt = build_with(
             &with_dns(json!([
                 {"address": "https://dns.quad9.net/dns-query"},
+                "https+local://1.1.1.1/dns-query",
+                {"address": "tcp+local://8.8.8.8", "domains": ["domain:example.com"]},
                 "localhost",
+                "127.0.0.53",
+                "udp://127.0.0.1:53",
+                "tcp://[::1]:53",
                 {"address": "localhost", "domains": ["domain:local"]}
             ])),
             "en0",
             None,
-            |_| unreachable!(),
+            |h| match h {
+                "dns.quad9.net" => Ok("9.9.9.9".parse().unwrap()),
+                other => bail!("unexpected resolve {other}"),
+            },
         )
         .unwrap();
-        assert_eq!(rt.config["dns"]["servers"], json!([{"address": "https://dns.quad9.net/dns-query"}]));
+        assert_eq!(
+            rt.config["dns"]["servers"],
+            json!([
+                {"address": "https://dns.quad9.net/dns-query"},
+                "https://1.1.1.1/dns-query",
+                {"address": "tcp://8.8.8.8", "domains": ["domain:example.com"]}
+            ])
+        );
+        assert_eq!(rt.config["dns"]["hosts"]["dns.quad9.net"], json!(["9.9.9.9"]));
 
-        let only_local = build_with(&with_dns(json!(["localhost"])), "en0", None, |_| unreachable!()).unwrap();
-        assert_eq!(only_local.config["dns"]["servers"], json!(["localhost"]), "never leaves servers empty");
+        let only_local = build_with(&with_dns(json!(["localhost", "127.0.0.1"])), "en0", None, |_| unreachable!()).unwrap();
+        assert_eq!(only_local.config["dns"]["servers"], json!(FALLBACK_DNS_SERVERS));
+
+        let link = crate::link::parse("vless://id@5.6.7.8:443?security=reality&pbk=K&sni=a.b&type=tcp#L").unwrap();
+        let link_rt = build_with(&Server::from_link(link), "en0", None, |_| unreachable!()).unwrap();
+        assert_eq!(link_rt.config["dns"]["servers"], json!(FALLBACK_DNS_SERVERS));
+    }
+
+    #[test]
+    fn resolves_missing_dns_server_hostnames_without_touching_existing_hosts() {
+        let s = server(json!({
+            "outbounds": [{"tag": "proxy", "protocol": "vless",
+                           "settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "u"}]}]}}],
+            "dns": {
+                "hosts": {"dns.quad9.net": ["9.9.9.9", "149.112.112.112"]},
+                "servers": [
+                    "https://dns.quad9.net/dns-query",
+                    "https://dns.google/dns-query",
+                    "quic://unresolvable.invalid/dns-query",
+                    "https://1.1.1.1/dns-query"
+                ]
+            }
+        }));
+        let rt = build_with(&s, "en0", None, |h| match h {
+            "dns.google" => Ok("8.8.8.8".parse().unwrap()),
+            "unresolvable.invalid" => bail!("nxdomain"),
+            other => panic!("should not resolve {other}"),
+        })
+        .unwrap();
+        assert_eq!(rt.config["dns"]["hosts"]["dns.quad9.net"], json!(["9.9.9.9", "149.112.112.112"]));
+        assert_eq!(rt.config["dns"]["hosts"]["dns.google"], json!(["8.8.8.8"]));
+        assert!(rt.config["dns"]["hosts"].get("unresolvable.invalid").is_none());
+    }
+
+    #[test]
+    fn pins_and_bypasses_wireguard_and_xhttp_download_settings() {
+        let s = server(json!({
+            "outbounds": [
+                {
+                    "tag": "xhttp-split",
+                    "protocol": "vless",
+                    "settings": {"vnext": [{"address": "up.example.com", "port": 443, "users": [{"id": "u"}]}]},
+                    "streamSettings": {
+                        "network": "xhttp",
+                        "xhttpSettings": {
+                            "path": "/",
+                            "extra": {
+                                "downloadSettings": {
+                                    "address": "dl.example.com",
+                                    "port": 443,
+                                    "security": "tls",
+                                    "tlsSettings": {}
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "tag": "wg",
+                    "protocol": "wireguard",
+                    "settings": {"peers": [{"endpoint": "wg.example.com:51820"}]}
+                }
+            ]
+        }));
+        let rt = build_with(&s, "eth0", None, |h| match h {
+            "up.example.com" => Ok("1.1.1.2".parse().unwrap()),
+            "dl.example.com" => Ok("2.2.2.3".parse().unwrap()),
+            "wg.example.com" => Ok("3.3.3.4".parse().unwrap()),
+            other => bail!("unexpected host {other}"),
+        })
+        .unwrap();
+        let dl = &rt.config["outbounds"][0]["streamSettings"]["xhttpSettings"]["extra"]["downloadSettings"];
+        assert_eq!(dl["address"], "2.2.2.3");
+        assert_eq!(dl["tlsSettings"]["serverName"], "dl.example.com");
+        assert_eq!(dl["sockopt"]["interface"], "eth0");
+        assert_eq!(rt.config["outbounds"][1]["settings"]["peers"][0]["endpoint"], "3.3.3.4:51820");
+        let ips: Vec<String> = rt.bypass.iter().map(|i| i.to_string()).collect();
+        assert_eq!(ips, ["1.1.1.2", "2.2.2.3", "3.3.3.4"]);
     }
 }

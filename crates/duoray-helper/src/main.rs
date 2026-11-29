@@ -339,6 +339,7 @@ async fn start(req: TunRequest) -> Result<(Session, String)> {
         },
         bypass: req.bypass,
         route_private: req.route_private,
+        ignore_pid: req.ignore_pid,
         ..Default::default()
     };
     if let Some(a) = req.apps {
@@ -412,6 +413,7 @@ async fn switch(handle: &duotun::TunHandle, req: duoray_core::helper_proto::Swit
             bypass: req.bypass,
             apps,
             direct_socks,
+            ignore_pid: req.ignore_pid,
         })
         .await
 }

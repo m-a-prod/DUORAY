@@ -348,6 +348,7 @@ pub fn connect(
                     direct_socks,
                 }),
                 route_private,
+                ignore_pid: Some(child.id()),
             })
             .context("TUN"),
         (None, None) => unreachable!("TUN mode always opens the helper"),
@@ -559,6 +560,7 @@ impl Connection {
                 apps: routing.apps.apps.clone(),
                 direct_socks,
             }),
+            ignore_pid: Some(fresh.id()),
         };
 
         // Hold the xray lock across the swap so the watchdog never observes

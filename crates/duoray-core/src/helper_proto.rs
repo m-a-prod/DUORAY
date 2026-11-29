@@ -69,6 +69,9 @@ pub struct SwitchRequest {
     /// Per-app routing (`None` turns it off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<AppsRequest>,
+    /// PID of the local proxy process (xray); flows from it are dropped in the TUN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +89,9 @@ pub struct TunRequest {
     /// Route private/LAN/CGNAT/ULA networks into the TUN (protocol 5).
     #[serde(default)]
     pub route_private: bool,
+    /// PID of the local proxy process (xray); flows from it are dropped in the TUN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,11 +146,12 @@ mod tests {
             ipv6: true,
             apps: None,
             route_private: true,
+            ignore_pid: Some(4242),
         });
         let mut buf = vec![];
         write_msg(&mut buf, &req).unwrap();
         let back: Request = read_msg(&mut buf.as_slice()).unwrap().unwrap();
-        assert!(matches!(back, Request::Start(t) if t.user == "u" && t.route_private));
+        assert!(matches!(back, Request::Start(t) if t.user == "u" && t.route_private && t.ignore_pid == Some(4242)));
         assert!(read_msg::<_, Request>(&mut &b""[..]).unwrap().is_none());
 
         let sw = Request::Switch(SwitchRequest {
@@ -153,19 +160,20 @@ mod tests {
             pass: "p2".into(),
             bypass: vec!["5.6.7.8".parse().unwrap()],
             apps: None,
+            ignore_pid: Some(9001),
         });
         buf.clear();
         write_msg(&mut buf, &sw).unwrap();
         let back: Request = read_msg(&mut buf.as_slice()).unwrap().unwrap();
-        assert!(matches!(back, Request::Switch(s) if s.socks.port() == 2080 && s.user == "u2"));
+        assert!(matches!(back, Request::Switch(s) if s.socks.port() == 2080 && s.user == "u2" && s.ignore_pid == Some(9001)));
     }
 
-    /// A v2 client's request (no `apps` or `route_private`) still parses in a v5 helper.
+    /// A v2 client's request (no `apps`, `route_private` or `ignore_pid`) still parses in a v6 helper.
     #[test]
     fn v2_request_parses() {
         let line = br#"{"cmd":"start","socks":"127.0.0.1:1","user":"u","pass":"p","bypass":[],"ipv6":true}
 "#;
         let back: Request = read_msg(&mut &line[..]).unwrap().unwrap();
-        assert!(matches!(back, Request::Start(t) if t.apps.is_none() && !t.route_private));
+        assert!(matches!(back, Request::Start(t) if t.apps.is_none() && !t.route_private && t.ignore_pid.is_none()));
     }
 }
