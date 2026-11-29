@@ -2202,9 +2202,9 @@ insights.
 ------------------------------------------------------------------------
 GNU General Public License v3.0 only (GPL-3.0-only)
 Used by:
-  - duoray-core 0.4.9
-  - duoray-gui 0.4.9
-  - duoray-helper 0.4.9
+  - duoray-core 0.5.0
+  - duoray-gui 0.5.0
+  - duoray-helper 0.5.0
   - i-slint-backend-selector 1.18.1 <https://github.com/slint-ui/slint>
   - i-slint-backend-winit 1.18.1 <https://github.com/slint-ui/slint>
   - i-slint-common 1.18.1 <https://github.com/slint-ui/slint>
@@ -7144,7 +7144,7 @@ SOFTWARE.
 ------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
-  - duotun 0.1.0
+  - duotun 0.2.0
 
 MIT License
 
