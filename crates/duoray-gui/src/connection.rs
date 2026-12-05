@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 #[cfg(target_os = "macos")]
@@ -387,10 +387,52 @@ pub fn connect(
             let mut moved = 0;
             // When xray was started again without a kill switch (see below).
             let mut restarts: Vec<Instant> = vec![];
+            let mut last_wall = SystemTime::now();
+            let mut last_mono = Instant::now();
+            #[cfg(target_os = "macos")]
+            let initial_route = macos_uplink_route();
             loop {
                 std::thread::sleep(Duration::from_secs(2));
                 if gone(&closing) {
                     return;
+                }
+                let mono_elapsed = last_mono.elapsed();
+                let wall_elapsed = SystemTime::now().duration_since(last_wall).unwrap_or(Duration::ZERO);
+                last_wall = SystemTime::now();
+                last_mono = Instant::now();
+
+                #[cfg(target_os = "macos")]
+                {
+                    if sleep_wake_detected(wall_elapsed, mono_elapsed) {
+                        crate::diag::log(format!(
+                            "wake from sleep detected (wall {}s, mono {}s), reconnecting",
+                            wall_elapsed.as_secs(),
+                            mono_elapsed.as_secs()
+                        ));
+                        // Wait briefly for Wi-Fi / DHCP to re-associate after wake so
+                        // full_reconnect finds a default route; abort immediately if the
+                        // user disconnects meanwhile.
+                        let deadline = Instant::now() + Duration::from_secs(30);
+                        while uplink_interface().is_none() && Instant::now() < deadline {
+                            if gone(&closing) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                        if gone(&closing) {
+                            return;
+                        }
+                        return on_uplink_change();
+                    }
+                    match (macos_uplink_route(), &initial_route) {
+                        (Some(now), Some(orig)) if &now != orig => moved += 1,
+                        (Some((now_if, _)), None) if now_if != iface => moved += 1,
+                        _ => moved = 0,
+                    }
+                    if moved >= 2 {
+                        crate::diag::log("uplink route changed on macOS, reconnecting");
+                        return on_uplink_change();
+                    }
                 }
                 // Twice in a row: interfaces come and go for a moment while switching.
                 if cfg!(target_os = "linux") {
@@ -836,6 +878,38 @@ mod tests {
         }
         assert_eq!(config["inbounds"][0]["settings"]["auth"], "password");
     }
+
+    #[test]
+    fn sleep_wake_detection_triggers_on_wall_jump_or_mono_stall() {
+        // Normal 2 s watchdog tick.
+        assert!(!sleep_wake_detected(Duration::from_secs(2), Duration::from_secs(2)));
+        // Minor NTP drift / scheduling jitter.
+        assert!(!sleep_wake_detected(Duration::from_secs(5), Duration::from_secs(2)));
+        // Wall clock jumped backward (represented as ZERO).
+        assert!(!sleep_wake_detected(Duration::ZERO, Duration::from_secs(2)));
+        // System slept for 30 s (Instant paused at ~2 s, wall jumped 32 s).
+        assert!(sleep_wake_detected(Duration::from_secs(32), Duration::from_secs(2)));
+        // Monotonic clock itself stalled (e.g. process frozen for 20 s).
+        assert!(sleep_wake_detected(Duration::from_secs(20), Duration::from_secs(20)));
+    }
+
+    #[test]
+    fn parses_macos_default_route_skipping_tunnels() {
+        let sample = "\
+Routing tables
+
+Internet:
+Destination        Gateway            Flags               Netif Expire
+default            link#20            UCSg                utun4
+default            192.168.1.1        UGScg                 en0
+0/1                link#20            UCS                 utun4
+128.0/1            link#20            UCS                 utun4
+";
+        assert_eq!(
+            parse_macos_default_route(sample),
+            Some(("en0".to_string(), "192.168.1.1".to_string()))
+        );
+    }
 }
 
 pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
@@ -960,18 +1034,37 @@ pub fn uplink_interface() -> Option<String> {
     return linux_default_devs().ok()?.into_iter().find(|d| !is_tunnel_dev(d));
     #[cfg(target_os = "macos")]
     {
-        let out = Command::new("/usr/sbin/netstat").args(["-rn", "-f", "inet"]).output().ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        return text
-            .lines()
-            .map(|l| l.split_whitespace().collect::<Vec<_>>())
-            .filter(|c| c.len() >= 4 && c[0] == "default")
-            .map(|c| c[3])
-            .find(|i| !["utun", "bridge", "ipsec", "ppp", "gif", "stf"].iter().any(|p| i.starts_with(p)))
-            .map(String::from);
+        return macos_uplink_route().map(|(iface, _)| iface);
     }
     #[allow(unreachable_code)]
     None
+}
+
+/// Returns `true` when wall-clock time jumped significantly ahead of the
+/// monotonic watchdog interval (macOS `Instant` pauses during system sleep)
+/// or when the monotonic clock itself stalled far beyond the 2 s tick.
+#[cfg(any(target_os = "macos", test))]
+fn sleep_wake_detected(wall_elapsed: Duration, mono_elapsed: Duration) -> bool {
+    const WALL_SKEW_THRESHOLD: Duration = Duration::from_secs(10);
+    const MONO_STALL_THRESHOLD: Duration = Duration::from_secs(15);
+    wall_elapsed.saturating_sub(mono_elapsed) >= WALL_SKEW_THRESHOLD
+        || mono_elapsed >= MONO_STALL_THRESHOLD
+}
+
+/// Physical default `(interface, gateway)` on macOS from `netstat -rn -f inet`.
+#[cfg(target_os = "macos")]
+fn macos_uplink_route() -> Option<(String, String)> {
+    let out = Command::new("/usr/sbin/netstat").args(["-rn", "-f", "inet"]).output().ok()?;
+    parse_macos_default_route(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_default_route(text: &str) -> Option<(String, String)> {
+    text.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|c| c.len() >= 4 && c[0] == "default")
+        .find(|c| !["utun", "bridge", "ipsec", "ppp", "gif", "stf"].iter().any(|p| c[3].starts_with(p)))
+        .map(|c| (c[3].to_string(), c[1].to_string()))
 }
 
 /// Default-route devices from the main table, best (lowest metric) first.
