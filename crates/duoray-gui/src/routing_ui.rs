@@ -76,6 +76,7 @@ pub fn load(ui: &AppWindow, s: &RoutingSettings) {
     ui.set_routing_lan(s.simple.lan_direct);
     ui.set_routing_ru(s.simple.ru_direct);
     ui.set_routing_whitelist(s.simple.whitelist_direct);
+    ui.set_routing_custom_direct(s.simple.custom_direct.as_str().into());
     let games: Vec<GameRow> = GAMES
         .iter()
         .map(|g| GameRow {
@@ -143,6 +144,7 @@ fn read_fields(ui: &AppWindow, s: &mut RoutingSettings) {
     s.simple.lan_direct = ui.get_routing_lan();
     s.simple.ru_direct = ui.get_routing_ru();
     s.simple.whitelist_direct = ui.get_routing_whitelist();
+    s.simple.custom_direct = ui.get_routing_custom_direct().to_string();
     s.apps.mode = APP_MODES.get(ui.get_routing_app_mode() as usize).copied().unwrap_or_default();
     if s.profiles.is_empty() {
         s.profiles.push(RouteProfile::default());

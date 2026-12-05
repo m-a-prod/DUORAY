@@ -1728,3 +1728,9 @@ msgstr "Click Update to scan again."
 
 msgid "Попробуйте другое имя. Путь можно добавить вручную на странице маршрутизации."
 msgstr "Try another name. You can enter a path manually on the routing page."
+
+msgid "Свои домены и IP"
+msgstr "Custom domains & IPs"
+
+msgid "Сайты и адреса, которые всегда пойдут напрямую. Через запятую или пробел."
+msgstr "Sites and addresses that always go direct. Separated by commas or spaces."

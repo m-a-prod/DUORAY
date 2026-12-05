@@ -20,6 +20,7 @@ fn main() -> anyhow::Result<()> {
             ru_direct: true,
             whitelist_direct: true,
             games: GAMES.iter().map(|g| g.id.to_string()).collect(),
+            ..Default::default()
         },
         apps: AppRouting { mode: AppMode::Bypass, apps: vec!["curl".into()] },
         ..Default::default()

@@ -2339,6 +2339,7 @@ component RoutingPage inherits Rectangle {
     in-out property <bool> lan;
     in-out property <bool> ru;
     in-out property <bool> whitelist;
+    in-out property <string> custom-direct;
     in property <[GameRow]> games;
     in property <[string]> profiles;
     in-out property <int> profile-index;
@@ -2443,6 +2444,28 @@ component RoutingPage inherits Rectangle {
                         checked <=> root.lan;
                         toggled => {
                             root.changed();
+                        }
+                    }
+                    Divider { }
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: @tr("Свои домены и IP");
+                            font-size: Theme.fs-body;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: @tr("Сайты и адреса, которые всегда пойдут напрямую. Через запятую или пробел.");
+                            font-size: Theme.fs-small;
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                        TextField {
+                            text <=> root.custom-direct;
+                            placeholder: "example.com, 1.2.3.4, 10.0.0.0/8";
+                            edited => {
+                                root.changed();
+                            }
                         }
                     }
                 }
@@ -3240,6 +3263,7 @@ export component AppWindow inherits Window {
     in-out property <bool> routing-lan <=> routing-page.lan;
     in-out property <bool> routing-ru <=> routing-page.ru;
     in-out property <bool> routing-whitelist <=> routing-page.whitelist;
+    in-out property <string> routing-custom-direct <=> routing-page.custom-direct;
     in-out property <[GameRow]> routing-games <=> routing-page.games;
     in-out property <[string]> routing-profiles <=> routing-page.profiles;
     in-out property <int> routing-profile-index <=> routing-page.profile-index;
