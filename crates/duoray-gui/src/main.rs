@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use duoray_core::device::Device;
 use duoray_core::identity::{self, HappSpoof, SubIdentityMode};
-use duoray_core::server::display_name;
+use duoray_core::server::{Server, display_name};
 use duoray_core::store::{self, SpeedSource, Store, Subscription};
 use duoray_core::subscription;
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
@@ -1970,12 +1970,7 @@ fn follow_selection(ui: &AppWindow, app: &Shared) {
 
 /// Restarts the active connection (e.g. the routing changed).
 fn reconnect(ui: &AppWindow, app: &Shared) {
-    switch_connection_with(ui, app, true, true);
-}
-
-/// Tears down and recreates the tunnel (e.g. physical uplink interface changed).
-fn full_reconnect(ui: &AppWindow, app: &Shared) {
-    switch_connection_with(ui, app, true, false);
+    switch_connection(ui, app, true);
 }
 
 /// Winit-level fixes for the main window, registered once the winit window
@@ -2102,10 +2097,6 @@ fn apply_routing(ui: &AppWindow, app: &Shared) {
 }
 
 fn switch_connection(ui: &AppWindow, app: &Shared, force: bool) {
-    switch_connection_with(ui, app, force, true);
-}
-
-fn switch_connection_with(ui: &AppWindow, app: &Shared, force: bool, allow_hot_swap: bool) {
     let mut st = app.lock().unwrap();
     let (Some(server), Some(wanted)) = (selected_server(ui, &st), server_key(ui, &st)) else { return };
     let ConnState::Connected { key, .. } = &st.conn_state else { return };
@@ -2117,11 +2108,7 @@ fn switch_connection_with(ui: &AppWindow, app: &Shared, force: bool, allow_hot_s
     let proxy_port = st.store.settings.proxy_mode.then_some(st.store.settings.proxy_port);
     let kill_switch = st.store.settings.kill_switch;
     let siblings = current(ui, &st).map(|s| s.servers.clone()).unwrap_or_default();
-    let can_hot_swap = allow_hot_swap
-        && st
-            .conn
-            .as_ref()
-            .is_some_and(|c| c.can_switch(&routing, proxy_port, kill_switch));
+    let can_hot_swap = st.conn.as_ref().is_some_and(|c| c.can_switch(&routing, proxy_port, kill_switch));
     let conn = st.conn.take();
 
     if can_hot_swap && let Some(conn) = conn {
@@ -2290,15 +2277,46 @@ fn toggle_connection(ui: &AppWindow, app: &Shared) {
 }
 
 fn start_connect(ui: &AppWindow, app: &Shared) {
+    start_connect_with(ui, app, None);
+}
+
+/// Recover the active server even when the user is browsing a different
+/// subscription. Prefer refreshed settings, falling back to the running config.
+fn recovery_target(
+    subscriptions: &[Subscription],
+    key: &str,
+    running: &Server,
+) -> (Server, Vec<Server>) {
+    for sub in subscriptions {
+        if let Some(server) = sub.servers.iter().find(|server| key_of(sub, server) == key) {
+            return (server.clone(), sub.servers.clone());
+        }
+    }
+    (running.clone(), Vec::new())
+}
+
+fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u64>) {
     let mut st = app.lock().unwrap();
-    let (Some(server), Some(key)) = (selected_server(ui, &st), server_key(ui, &st)) else {
-        st.conn_state = ConnState::Idle;
-        render(ui, &st);
-        return;
+    let selection = server_key(ui, &st);
+    let (server, key, siblings, previous) = if let Some(generation) = recover_generation {
+        let ConnState::Connected { key, .. } = &st.conn_state else { return };
+        if st.conn_gen != generation {
+            return;
+        }
+        let Some(conn) = st.conn.as_ref() else { return };
+        let (server, siblings) = recovery_target(&st.store.subscriptions, key, conn.server());
+        diag::log("uplink changed or system woke, restoring active connection");
+        (server, key.clone(), siblings, st.conn.take())
+    } else {
+        let (Some(server), Some(key)) = (selected_server(ui, &st), selection.clone()) else {
+            st.conn_state = ConnState::Idle;
+            render(ui, &st);
+            return;
+        };
+        let siblings = current(ui, &st).map(|s| s.servers.clone()).unwrap_or_default();
+        (server, key, siblings, None)
     };
     let name = display_name(&server.name).1;
-    // Single servers of the same subscription, to name a balancer's nodes.
-    let siblings = current(ui, &st).map(|s| s.servers.clone()).unwrap_or_default();
     diag::log(format!("connect: {} {}/{}, {} outbound(s)", server.protocol, server.network, server.security, server.proxies));
     st.conn_gen += 1;
     let generation = st.conn_gen;
@@ -2325,19 +2343,17 @@ fn start_connect(ui: &AppWindow, app: &Shared) {
         let (ui_weak, app) = (ui.as_weak(), app.clone());
         move || {
             let app = app.clone();
-            let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                let current = {
-                    let st = app.lock().unwrap();
-                    st.conn_gen == generation && matches!(st.conn_state, ConnState::Connected { .. })
-                };
-                if current {
-                    full_reconnect(&ui, &app);
-                }
-            });
+            let _ = ui_weak.upgrade_in_event_loop(move |ui| start_connect_with(&ui, &app, Some(generation)));
         }
     };
     let (ui_weak, app) = (ui.as_weak(), app.clone());
     std::thread::spawn(move || {
+        if let Some(conn) = previous {
+            conn.disconnect();
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+        }
         let result = connection::connect(
             &server,
             &run_dir,
@@ -2419,9 +2435,12 @@ fn start_connect(ui: &AppWindow, app: &Shared) {
                 }
             }
             render(&ui, &st);
+            // Browsing another subscription before wake is not a request to switch.
+            let follow = recover_generation.is_none() || server_key(&ui, &st) != selection;
             drop(st);
-            // The user may have picked another server while we were connecting.
-            follow_selection(&ui, &app);
+            if follow {
+                follow_selection(&ui, &app);
+            }
         });
     });
 }
@@ -4085,9 +4104,8 @@ mod tests {
         assert!(failover_pick_order(&servers, "a", &all, &none, 5).is_empty());
     }
 
-    #[test]
-    fn moved_keys_matches_by_unique_name_or_endpoint() {
-        let mk = |name: &str, addr: &str, port: u16| duoray_core::server::Server {
+    fn test_server(name: &str, addr: &str, port: u16) -> Server {
+        Server {
             name: name.into(),
             description: None,
             protocol: "VLESS".into(),
@@ -4098,7 +4116,26 @@ mod tests {
             proxies: 1,
             source: duoray_core::server::Source::Json(serde_json::json!({})),
             override_key: None,
-        };
+        }
+    }
+
+    #[test]
+    fn recovery_uses_active_subscription_or_running_config() {
+        let running = test_server("A", "10.0.0.1", 443);
+        let mut refreshed = running.clone();
+        refreshed.description = Some("updated".into());
+        let active = Subscription { id: "active".into(), servers: vec![refreshed.clone()], ..Default::default() };
+        let other = Subscription { id: "other".into(), servers: vec![running.clone()], ..Default::default() };
+        let key = key_of(&active, &running);
+        let (server, siblings) = recovery_target(&[other, active], &key, &running);
+        assert_eq!(server, refreshed);
+        assert_eq!(siblings, [refreshed]);
+        assert_eq!(recovery_target(&[], &key, &running), (running.clone(), Vec::new()));
+    }
+
+    #[test]
+    fn moved_keys_matches_by_unique_name_or_endpoint() {
+        let mk = test_server;
         let sub = Subscription {
             id: "sub1".into(),
             servers: vec![
