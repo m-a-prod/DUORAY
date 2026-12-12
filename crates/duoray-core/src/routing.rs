@@ -542,7 +542,20 @@ pub fn user_rules(s: &RoutingSettings, geo: &GeoData, proxy: &Target, warnings: 
         "fe80::/10",
     ];
     let simple = &s.simple;
-    if !simple.lan_direct {
+    let (domains, ips) = parse_custom_direct(&simple.custom_direct, warnings);
+    let mut push = |out: &mut Vec<Value>, domains: Vec<String>, ips: Vec<String>| {
+        if let Some(d) = checked(domains, geo, warnings) {
+            out.push(json!({ "type": "field", "domain": d, "outboundTag": DIRECT_TAG }));
+        }
+        if let Some(i) = checked(ips, geo, warnings) {
+            out.push(json!({ "type": "field", "ip": i, "outboundTag": DIRECT_TAG }));
+        }
+    };
+    // Explicit exceptions win over the catch-all for private networks.
+    push(&mut out, domains, ips);
+    if simple.lan_direct {
+        push(&mut out, vec![], vec!["geoip:private".into()]);
+    } else {
         // Panels and link configs ship a `geoip:private -> direct` rule:
         // place our proxy rule ahead of panel rules so turning LAN direct off
         // actually sends private destinations through the VPN.
@@ -556,37 +569,22 @@ pub fn user_rules(s: &RoutingSettings, geo: &GeoData, proxy: &Target, warnings: 
         out.push(rule);
     }
 
-    let mut push = |domains: Vec<String>, ips: Vec<String>, warnings: &mut Vec<String>| {
-        if let Some(d) = checked(domains, geo, warnings) {
-            out.push(json!({ "type": "field", "domain": d, "outboundTag": DIRECT_TAG }));
-        }
-        if let Some(i) = checked(ips, geo, warnings) {
-            out.push(json!({ "type": "field", "ip": i, "outboundTag": DIRECT_TAG }));
-        }
-    };
-    if simple.lan_direct {
-        push(vec![], vec!["geoip:private".into()], warnings);
-    }
     if simple.whitelist_direct {
         let domains = geo.list("whitelist-domains").iter().map(|d| format!("domain:{d}")).collect();
         let mut ips = geo.list("whitelist-ips").to_vec();
         ips.push("geoip:ru-whitelist".into());
-        push(domains, ips, warnings);
+        push(&mut out, domains, ips);
     }
     if simple.ru_direct {
         let mut domains: Vec<String> = ["geosite:category-ru", "geosite:category-gov-ru"].map(String::from).into();
         // .ru .su .рф .рус .москва
         domains.extend(["ru", "su", "xn--p1ai", "xn--p1acf", "xn--80adxhks"].map(|z| format!("domain:{z}")));
-        push(domains, vec!["geoip:ru".into()], warnings);
-    }
-    if !simple.custom_direct.trim().is_empty() {
-        let (domains, ips) = parse_custom_direct(&simple.custom_direct);
-        push(domains, ips, warnings);
+        push(&mut out, domains, vec!["geoip:ru".into()]);
     }
     for game in GAMES.iter().filter(|g| simple.games.iter().any(|id| id == g.id)) {
         let domains = game.geosite.iter().map(|t| format!("geosite:{t}")).collect();
         let ips = game.ips.map(|l| geo.list(l).to_vec()).unwrap_or_default();
-        push(domains, ips, warnings);
+        push(&mut out, domains, ips);
     }
     out
 }
@@ -626,12 +624,14 @@ fn is_ip_or_cidr(s: &str) -> bool {
 }
 
 /// Splits a mixed list of domains, IPs, CIDRs, and geo tags into `(domains, ips)`.
-pub fn parse_custom_direct(text: &str) -> (Vec<String>, Vec<String>) {
+fn parse_custom_direct(text: &str, warnings: &mut Vec<String>) -> (Vec<String>, Vec<String>) {
     let mut domains = Vec::new();
     let mut ips = Vec::new();
     for entry in split_entries(text) {
         if entry.starts_with("geoip:") || is_ip_or_cidr(&entry) {
             ips.push(entry);
+        } else if entry.contains('/') && !entry.starts_with("regexp:") {
+            warnings.push(crate::core_trf!("Некорректная подсеть CIDR: {entry}", entry = entry));
         } else {
             domains.push(normalize_domain(entry));
         }
@@ -1154,14 +1154,46 @@ mod tests {
 
     #[test]
     fn parse_custom_direct_splits_domains_and_ips() {
+        let mut warnings = Vec::new();
         let (domains, ips) = parse_custom_direct(
             "example.com, *.sub.org\nfull:exact.io 1.2.3.4 10.0.0.0/8 2001:db8::1 2001:db8::/32 geoip:ru geosite:category-ru",
+            &mut warnings,
         );
+        assert!(warnings.is_empty());
         assert_eq!(
             domains,
             vec!["domain:example.com", "domain:sub.org", "full:exact.io", "geosite:category-ru"]
         );
         assert_eq!(ips, vec!["1.2.3.4", "10.0.0.0/8", "2001:db8::1", "2001:db8::/32", "geoip:ru"]);
+    }
+
+    #[test]
+    fn custom_direct_precedes_private_proxy_with_and_without_geoip() {
+        let mut settings = RoutingSettings::default();
+        settings.simple.lan_direct = false;
+        settings.simple.custom_direct = "192.168.1.25 10.0.0.0/8".into();
+        for geo in [geo(), GeoData::load(None, None)] {
+            let mut config = panel();
+            assert!(apply(&mut config, &settings, &geo).is_empty());
+            let rules = config["routing"]["rules"].as_array().unwrap();
+            let direct = rules.iter().position(|r| r["outboundTag"] == DIRECT_TAG
+                && r["ip"] == json!(["192.168.1.25", "10.0.0.0/8"])).unwrap();
+            let private = rules.iter().position(|r| r["balancerTag"] == "B"
+                && r["ip"].as_array().is_some_and(|ips| ips.iter().any(|ip| ip == "geoip:private" || ip == "192.168.0.0/16"))).unwrap();
+            assert!(direct < private);
+        }
+    }
+
+    #[test]
+    fn invalid_custom_cidrs_are_skipped_with_warnings() {
+        let mut warnings = Vec::new();
+        let (domains, ips) = parse_custom_direct(
+            "10.0.0.0/33 2001:db8::/129 10.0.0.1/32 2001:db8::1/128 example.org",
+            &mut warnings,
+        );
+        assert_eq!(domains, ["domain:example.org"]);
+        assert_eq!(ips, ["10.0.0.1/32", "2001:db8::1/128"]);
+        assert_eq!(warnings, ["Некорректная подсеть CIDR: 10.0.0.0/33", "Некорректная подсеть CIDR: 2001:db8::/129"]);
     }
 
     #[test]
