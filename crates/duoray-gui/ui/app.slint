@@ -685,6 +685,8 @@ component RichName inherits HorizontalLayout {
     in property <length> font-size;
     in property <int> font-weight;
     in property <brush> color: Theme.fg;
+    min-width: 0px;
+    preferred-width: 0px;
     alignment: start;
     // A hair of air around emoji, also where the name has no space ("📱LTE").
     spacing: 2px;
@@ -4315,6 +4317,8 @@ export component AppWindow inherits Window {
     
             // ── Main: servers or settings ───────────────────────────
             Rectangle {
+            min-width: 0px;
+            preferred-width: 740px;
             horizontal-stretch: 74;
             routing-page := RoutingPage {
                 visible: root.routing-open && !root.editor-open;
@@ -4401,6 +4405,8 @@ export component AppWindow inherits Window {
                             }
                             VerticalLayout {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
+                                preferred-width: 0px;
                                 spacing: 2px;
                                 if root.header-title-parts.length == 0: Text {
                                     text: root.header-title;
