@@ -3657,7 +3657,10 @@ export component AppWindow inherits Window {
             // ── Sidebar ─────────────────────────────────────────────
             Rectangle {
                 // Grows with the window (about a quarter), within sane bounds.
+                // Fixed preferred-width keeps dynamic sidebar labels (live
+                // traffic, ping, status) from shifting the split on updates.
                 min-width: 260px;
+                preferred-width: 260px;
                 max-width: 380px;
                 horizontal-stretch: 26;
                 background: Theme.glassy ? Theme.card.with-alpha(0.45) : Theme.card;
@@ -4157,6 +4160,7 @@ export component AppWindow inherits Window {
                                             font-size: Theme.fs-caption;
                                             color: Theme.muted;
                                             overflow: elide;
+                                            preferred-width: 0px;
                                         }
                                     }
                                 }
@@ -4217,6 +4221,7 @@ export component AppWindow inherits Window {
                                         font-size: Theme.fs-caption;
                                         color: Theme.muted;
                                         overflow: elide;
+                                        preferred-width: 0px;
                                     }
                                     if root.conn-detail != "": Text {
                                         height: self.preferred-height;
