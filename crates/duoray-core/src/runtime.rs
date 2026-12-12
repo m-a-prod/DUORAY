@@ -185,7 +185,7 @@ pub fn build_with(
     let mut names: Vec<String> = outbounds
         .iter()
         .filter(|ob| !SERVICE_PROTOCOLS.contains(&ob["protocol"].as_str().unwrap_or_default()) && ob["protocol"] != "blackhole")
-        .flat_map(outbound_hosts)
+        .flat_map(|ob| outbound_hosts(ob, iface))
         .chain(dns_hosts.iter().cloned())
         .filter(|a| a.parse::<IpAddr>().is_err())
         .collect();
@@ -207,7 +207,7 @@ pub fn build_with(
     }
     insert_resolved_dns_hosts(&mut config, &dns_hosts, &resolved);
     if !failed.is_empty() {
-        drop_unresolved_nodes(&mut config, &failed, &mut warnings);
+        drop_unresolved_nodes(&mut config, iface, &failed, &mut warnings);
     }
     let Some(outbounds) = config["outbounds"].as_array_mut() else {
         bail!("config has no outbounds");
@@ -222,34 +222,16 @@ pub fn build_with(
         if protocol == "blackhole" {
             continue;
         }
-        let chained = !ob["streamSettings"]["sockopt"]["dialerProxy"].is_null() || !ob["proxySettings"].is_null();
-        if !chained {
-            if !ob["streamSettings"].is_object() {
-                ob["streamSettings"] = json!({});
-            }
-            if !ob["streamSettings"]["sockopt"].is_object() {
-                ob["streamSettings"]["sockopt"] = json!({});
-            }
-            ob["streamSettings"]["sockopt"]["interface"] = json!(iface);
+        if ob["proxySettings"].is_null() {
+            bind_stream(&mut ob["streamSettings"], iface);
         }
-        // xhttp split download can dial a separate endpoint/streamSettings.
-        if let Some(dl) = ob
-            .get_mut("streamSettings")
-            .and_then(|s| s.get_mut("xhttpSettings"))
-            .and_then(|x| x.get_mut("extra"))
-            .and_then(|e| e.get_mut("downloadSettings"))
-            .filter(|d| d.is_object())
-            && dl["sockopt"]["dialerProxy"].is_null()
-        {
-            if !dl["sockopt"].is_object() {
-                dl["sockopt"] = json!({});
-            }
-            dl["sockopt"]["interface"] = json!(iface);
+        if let Some(dl) = download_path(ob, iface).and_then(|path| ob.pointer_mut(path)).filter(|d| d.is_object()) {
+            bind_stream(dl, iface);
         }
         if SERVICE_PROTOCOLS.contains(&protocol.as_str()) {
             continue;
         }
-        pin_endpoints(ob, &mut resolve, &mut bypass)?;
+        pin_endpoints(ob, iface, &mut resolve, &mut bypass)?;
     }
     bypass.sort();
     bypass.dedup();
@@ -260,7 +242,7 @@ pub fn build_with(
 /// Removes balancer nodes whose server name did not resolve (a dead domain
 /// among dozens took the whole connection down), as long as each balancer
 /// keeps a node. Other outbounds are left: their failure is reported.
-fn drop_unresolved_nodes(config: &mut Value, failed: &HashMap<String, anyhow::Error>, warnings: &mut Vec<String>) {
+fn drop_unresolved_nodes(config: &mut Value, iface: &str, failed: &HashMap<String, anyhow::Error>, warnings: &mut Vec<String>) {
     let selectors: Vec<Vec<String>> = config["routing"]["balancers"]
         .as_array()
         .into_iter()
@@ -270,10 +252,17 @@ fn drop_unresolved_nodes(config: &mut Value, failed: &HashMap<String, anyhow::Er
     let Some(outbounds) = config["outbounds"].as_array() else { return };
     let tag = |o: &Value| o["tag"].as_str().unwrap_or_default().to_string();
     let in_balancer = |t: &str, sel: &[String]| sel.iter().any(|s| t.starts_with(s.as_str()));
-    let dead = |o: &Value| endpoints_of(&o["settings"]).iter().any(|ep| ep["address"].as_str().is_some_and(|a| failed.contains_key(a)));
+    let failed_hosts = |o: &Value| {
+        let hosts = if iface.is_empty() {
+            endpoint_hosts(o)
+        } else {
+            outbound_hosts(o, iface)
+        };
+        hosts.into_iter().filter(|host| failed.contains_key(host))
+    };
     let mut drop_tags: Vec<String> = outbounds
         .iter()
-        .filter(|o| dead(o) && selectors.iter().any(|sel| in_balancer(&tag(o), sel)))
+        .filter(|o| failed_hosts(o).next().is_some() && selectors.iter().any(|sel| in_balancer(&tag(o), sel)))
         .map(tag)
         .collect();
     // Keep a balancer whole rather than empty it: its error is the real one.
@@ -286,14 +275,11 @@ fn drop_unresolved_nodes(config: &mut Value, failed: &HashMap<String, anyhow::Er
     if drop_tags.is_empty() {
         return;
     }
-    let hosts: Vec<&str> = outbounds
+    let mut hosts: Vec<String> = outbounds
         .iter()
         .filter(|o| drop_tags.contains(&tag(o)))
-        .flat_map(|o| endpoints_of(&o["settings"]))
-        .filter_map(|ep| ep["address"].as_str())
-        .filter(|a| failed.contains_key(*a))
+        .flat_map(failed_hosts)
         .collect();
-    let mut hosts: Vec<String> = hosts.into_iter().map(String::from).collect();
     hosts.sort();
     hosts.dedup();
     warnings.push(crate::core_trf!("Пропущено узлов балансера: {p0} — не найден адрес {p1}", p0 = drop_tags.len(), p1 = hosts.join(", ")));
@@ -451,13 +437,82 @@ fn split_endpoint(ep: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// All hostnames/IPs an outbound may dial directly.
-fn outbound_hosts(ob: &Value) -> Vec<String> {
-    let mut hosts: Vec<String> = endpoints_of(&ob["settings"])
+fn bind_stream(stream: &mut Value, iface: &str) {
+    // An empty dialerProxy still dials the network directly.
+    let proxy = &stream["sockopt"]["dialerProxy"];
+    if !proxy.is_null() && (iface.is_empty() || proxy != "") {
+        return;
+    }
+    if !stream.is_object() {
+        *stream = json!({});
+    }
+    if !stream["sockopt"].is_object() {
+        stream["sockopt"] = json!({});
+    }
+    stream["sockopt"]["interface"] = json!(iface);
+}
+
+// XHTTP chooses host, then serverName, then the original destination.
+// Keep that fallback when the download address is pinned to an IP below.
+fn preserve_download_name(dl: &mut Value, name: &str, iface: &str) {
+    let security = dl["security"].as_str().unwrap_or_default();
+    if !iface.is_empty() && security.eq_ignore_ascii_case("tls") && dl["tlsSettings"].is_null() {
+        dl["tlsSettings"] = json!({"serverName": name});
+    } else if !iface.is_empty() && !security.eq_ignore_ascii_case("tls") && !security.eq_ignore_ascii_case("reality") {
+        for key in ["xhttpSettings", "splithttpSettings"] {
+            if dl[key].is_object() && dl[key]["host"].as_str().unwrap_or_default().is_empty() {
+                dl[key]["host"] = json!(name);
+            }
+        }
+    }
+    for key in ["tlsSettings", "realitySettings"] {
+        if dl[key].is_object() && dl[key]["serverName"].as_str().unwrap_or_default().is_empty() {
+            dl[key]["serverName"] = json!(name);
+        }
+    }
+}
+
+/// Xray prefers xhttpSettings over its legacy alias. When present, extra
+/// replaces the transport options, including the separate download stream.
+fn download_path(ob: &Value, iface: &str) -> Option<&'static str> {
+    let stream = &ob["streamSettings"];
+    // The mobile client passes no uplink and handles its own VPN exclusion.
+    if iface.is_empty() {
+        return Some("/streamSettings/xhttpSettings/extra/downloadSettings");
+    }
+    let network = stream["method"].as_str().or_else(|| stream["network"].as_str())?;
+    if !network.eq_ignore_ascii_case("xhttp") && !network.eq_ignore_ascii_case("splithttp") {
+        return None;
+    }
+    let path = if stream["xhttpSettings"].is_object() {
+        if stream["xhttpSettings"].get("extra").is_some() {
+            "/streamSettings/xhttpSettings/extra/downloadSettings"
+        } else {
+            "/streamSettings/xhttpSettings/downloadSettings"
+        }
+    } else if stream["splithttpSettings"].get("extra").is_some() {
+        "/streamSettings/splithttpSettings/extra/downloadSettings"
+    } else {
+        "/streamSettings/splithttpSettings/downloadSettings"
+    };
+    // A chained stream already goes through its dialer. Leave its DNS and
+    // routing to the peer instead of adding a route outside the tunnel.
+    let dl = ob.pointer(path)?;
+    let sockopt = if stream["sockopt"]["penetrate"] == true { &stream["sockopt"] } else { &dl["sockopt"] };
+    sockopt["dialerProxy"].as_str().unwrap_or_default().is_empty().then_some(path)
+}
+
+fn endpoint_hosts(ob: &Value) -> Vec<String> {
+    endpoints_of(&ob["settings"])
         .into_iter()
         .filter_map(|ep| ep["address"].as_str())
         .map(String::from)
-        .collect();
+        .collect()
+}
+
+/// All hostnames/IPs an outbound may dial directly.
+fn outbound_hosts(ob: &Value, iface: &str) -> Vec<String> {
+    let mut hosts = endpoint_hosts(ob);
     if let Some(peers) = ob["settings"]["peers"].as_array() {
         for peer in peers {
             if let Some((host, _)) = peer["endpoint"].as_str().and_then(split_endpoint) {
@@ -465,8 +520,9 @@ fn outbound_hosts(ob: &Value) -> Vec<String> {
             }
         }
     }
-    if let Some(addr) = ob["streamSettings"]["xhttpSettings"]["extra"]["downloadSettings"]["address"]
-        .as_str()
+    if let Some(addr) = download_path(ob, iface)
+        .and_then(|path| ob.pointer(path))
+        .and_then(|dl| dl["address"].as_str())
         .filter(|a| !a.is_empty())
     {
         hosts.push(addr.to_string());
@@ -488,6 +544,7 @@ fn endpoints_of(settings: &Value) -> Vec<&Value> {
 /// for TLS SNI and HTTP Host.
 fn pin_endpoints(
     ob: &mut Value,
+    iface: &str,
     resolve: &mut impl FnMut(&str) -> Result<IpAddr>,
     bypass: &mut Vec<IpAddr>,
 ) -> Result<()> {
@@ -535,12 +592,7 @@ fn pin_endpoints(
     }
 
     // xhttp split download can target a separate server address.
-    if let Some(dl) = ob
-        .get_mut("streamSettings")
-        .and_then(|s| s.get_mut("xhttpSettings"))
-        .and_then(|x| x.get_mut("extra"))
-        .and_then(|e| e.get_mut("downloadSettings"))
-        .filter(|d| d.is_object())
+    if let Some(dl) = download_path(ob, iface).and_then(|path| ob.pointer_mut(path))
         && let Some(addr) = dl["address"].as_str().filter(|a| !a.is_empty()).map(str::to_string)
     {
         let ip = match addr.parse::<IpAddr>() {
@@ -548,11 +600,7 @@ fn pin_endpoints(
             Err(_) => {
                 let ip = resolve(&addr)?;
                 dl["address"] = json!(ip.to_string());
-                for key in ["tlsSettings", "realitySettings"] {
-                    if dl[key].is_object() && dl[key]["serverName"].as_str().unwrap_or_default().is_empty() {
-                        dl[key]["serverName"] = json!(addr);
-                    }
-                }
+                preserve_download_name(dl, &addr, iface);
                 ip
             }
         };
@@ -713,6 +761,14 @@ mod tests {
         let tags: Vec<_> = rt.config["outbounds"].as_array().unwrap().iter().map(|o| o["tag"].clone()).collect();
         assert_eq!(tags, [json!("proxy-0"), json!("proxy-2")]);
         assert!(rt.warnings.iter().any(|w| w.contains("dead.example")));
+        let mut split = cfg(&["ok.example", "ok2.example"]);
+        split["outbounds"][1]["streamSettings"] = json!({
+            "network": "xhttp", "xhttpSettings": {"downloadSettings": {"address": "dead.example"}}
+        });
+        let rt = build_with(&server(split), "en0", None, resolve).unwrap();
+        assert_eq!(rt.config["outbounds"].as_array().unwrap().len(), 1);
+        assert_eq!(rt.config["outbounds"][0]["tag"], "proxy-0");
+        assert!(rt.warnings.iter().any(|w| w.contains("dead.example")));
         let err = build_with(&server(cfg(&["dead.example", "dead2.example"])), "en0", None, resolve).err().unwrap();
         assert!(format!("{err:#}").contains("cannot resolve"), "all nodes dead: the real error");
     }
@@ -843,6 +899,67 @@ mod tests {
         assert_eq!(rt.config["dns"]["hosts"]["dns.quad9.net"], json!(["9.9.9.9", "149.112.112.112"]));
         assert_eq!(rt.config["dns"]["hosts"]["dns.google"], json!(["8.8.8.8"]));
         assert!(rt.config["dns"]["hosts"].get("unresolvable.invalid").is_none());
+    }
+
+    #[test]
+    fn split_download_uses_the_physical_interface_in_all_xray_forms() {
+        for transport in ["xhttpSettings", "splithttpSettings"] {
+            for nested in [false, true] {
+                let download = json!({
+                    "address": "down.example", "port": 443, "network": "xhttp",
+                    "sockopt": {"dialerProxy": ""}, "xhttpSettings": {"path": "/down"}
+                });
+                let mut settings = json!({"downloadSettings": download});
+                if nested {
+                    settings = json!({"extra": settings, "downloadSettings": {"address": "unused.example"}});
+                }
+                let s = server(json!({"outbounds": [{
+                    "tag": "proxy", "protocol": "vless",
+                    "settings": {"vnext": [{"address": "192.0.2.1", "port": 443}]},
+                    "streamSettings": {"network": "xhttp", "sockopt": {"dialerProxy": ""}, (transport): settings}
+                }]}));
+                let rt = build_with(&s, "eth0", None, |name| {
+                    assert_eq!(name, "down.example");
+                    Ok("192.0.2.2".parse().unwrap())
+                }).unwrap();
+                let stream = &rt.config["outbounds"][0]["streamSettings"];
+                let opts = &stream[transport];
+                let dl = if nested { &opts["extra"]["downloadSettings"] } else { &opts["downloadSettings"] };
+                assert_eq!(stream["sockopt"]["interface"], "eth0");
+                assert_eq!(dl["sockopt"]["interface"], "eth0");
+                assert_eq!(dl["address"], "192.0.2.2");
+                assert_eq!(dl["xhttpSettings"]["host"], "down.example");
+                assert!(rt.bypass.contains(&"192.0.2.2".parse().unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn split_download_preserves_tls_name_and_dialer_chain() {
+        let mut config = json!({"outbounds": [{
+            "protocol": "vless", "settings": {"address": "192.0.2.1", "port": 443},
+            "streamSettings": {"network": "xhttp", "xhttpSettings": {"downloadSettings": {
+                "address": "down.example", "port": 443, "network": "xhttp",
+                "security": "tls"
+            }}}
+        }]});
+        let s = server(config.clone());
+        let rt = build_with(&s, "en0", None, |_| Ok("192.0.2.2".parse().unwrap())).unwrap();
+        let dl = &rt.config["outbounds"][0]["streamSettings"]["xhttpSettings"]["downloadSettings"];
+        assert_eq!(dl["tlsSettings"]["serverName"], "down.example");
+        assert_eq!(dl["sockopt"]["interface"], "en0");
+
+        let rt = build_with(&s, "", None, |_| unreachable!()).unwrap();
+        let dl = &rt.config["outbounds"][0]["streamSettings"]["xhttpSettings"]["downloadSettings"];
+        assert_eq!(dl["address"], "down.example");
+        assert!(dl["tlsSettings"].is_null());
+
+        config["outbounds"][0]["streamSettings"]["xhttpSettings"]["downloadSettings"]["sockopt"] = json!({"dialerProxy": "bridge"});
+        let rt = build_with(&server(config), "en0", None, |_| unreachable!()).unwrap();
+        let dl = &rt.config["outbounds"][0]["streamSettings"]["xhttpSettings"]["downloadSettings"];
+        assert_eq!(dl["address"], "down.example");
+        assert_eq!(dl["sockopt"], json!({"dialerProxy": "bridge"}));
+        assert_eq!(rt.bypass.len(), 1);
     }
 
     #[test]

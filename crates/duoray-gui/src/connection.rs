@@ -149,6 +149,74 @@ fn cancelled_error() -> ConnectError {
     ConnectError::Other(anyhow::anyhow!(tr("подключение отменено")))
 }
 
+/// Build the same desktop config for initial connections, switches, routing
+/// reloads and temporary test processes. Only modify Xray's runtime copy.
+pub fn build_runtime(
+    server: &Server,
+    iface: &str,
+    routing: Option<runtime::Routing<'_>>,
+    tun: bool,
+) -> Result<runtime::Runtime> {
+    let mut rt = runtime::build(server, iface, routing)?;
+    limit_background_probes(&mut rt.config, tun);
+    Ok(rt)
+}
+
+fn limit_background_probes(config: &mut serde_json::Value, tun: bool) {
+    // Xray uses Go's case-insensitive JSON field matching. A negative sleep
+    // returns immediately, even when the selector matches no nodes at all.
+    let Some(sections) = config.as_object_mut() else { return };
+    for (name, section) in sections {
+        let Some(fields) = section.as_object_mut() else { continue };
+        if name.eq_ignore_ascii_case("observatory") {
+            for (key, interval) in fields {
+                if key.eq_ignore_ascii_case("probeInterval")
+                    && let Some(nanos) = interval.as_str().and_then(probe_nanos)
+                    && nanos != 0.0 && nanos < 1e9
+                {
+                    // Zero selects Xray's 10 s default. Keep normal intervals.
+                    *interval = serde_json::json!("10s");
+                    crate::diag::log("xray observatory: unsafe probe interval reset to 10s");
+                }
+            }
+        } else if tun && name.eq_ignore_ascii_case("burstObservatory") {
+            // The secondary check uses the OS HTTP client on every failed
+            // node, feeding Xray's own traffic back into TUN. Keep node probes.
+            for (key, value) in fields {
+                if key.eq_ignore_ascii_case("pingConfig")
+                    && let Some(ping) = value.as_object_mut()
+                {
+                    ping.retain(|k, _| !k.eq_ignore_ascii_case("connectivity"));
+                }
+            }
+        }
+    }
+}
+
+/// Xray accepts Go durations, including compound values like 1m0.5s.
+fn probe_nanos(value: &str) -> Option<f64> {
+    let mut rest = value.strip_prefix(['+', '-']).unwrap_or(value);
+    let mut nanos = 0.0;
+    while !rest.is_empty() {
+        let end = rest.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+        let amount = rest[..end].parse::<f64>().ok()?;
+        let units = &rest[end..];
+        let end = units.find(|c: char| c.is_ascii_digit() || c == '.').unwrap_or(units.len());
+        let scale = match &units[..end] {
+            "h" => 3600e9,
+            "m" => 60e9,
+            "s" => 1e9,
+            "ms" => 1e6,
+            "us" | "µs" | "μs" => 1e3,
+            "ns" => 1.0,
+            _ => return None,
+        };
+        nanos += (amount * scale).trunc();
+        rest = &units[end..];
+    }
+    Some(if value.starts_with('-') { -nanos } else { nanos })
+}
+
 /// Per-app routing works through the TUN only: proxy mode goes without it.
 fn effective_routing(routing: &RoutingSettings, proxy: Option<u16>) -> RoutingSettings {
     let mut routing = routing.clone();
@@ -226,8 +294,10 @@ pub fn connect(
     // tags missing there, like geoip:ru-whitelist, are skipped).
     let assets = geo.assets().map(Path::to_path_buf).or_else(|| find_xray().ok().and_then(|(_, a)| a));
     let geo_data = GeoData::load(assets.as_deref(), Some(&geo.lists()));
-    let mut rt = settle(&cancel, || runtime::build(server, &iface, Some(runtime::Routing { settings: routing, geo: &geo_data })))
-        .context("preparing xray config")?;
+    let mut rt = settle(&cancel, || {
+        let rules = runtime::Routing { settings: routing, geo: &geo_data };
+        build_runtime(server, &iface, Some(rules), proxy_port.is_none())
+    }).context("preparing xray config")?;
     // Held until this attempt returns, connected or not.
     let _attempt = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
     if cancelled() {
@@ -528,7 +598,8 @@ impl Connection {
         let routing = effective_routing(routing, None);
         let assets = geo.assets().map(Path::to_path_buf).or_else(|| find_xray().ok().and_then(|(_, a)| a));
         let geo_data = GeoData::load(assets.as_deref(), Some(&geo.lists()));
-        let mut rt = match runtime::build(server, &self.tunnel.iface, Some(runtime::Routing { settings: &routing, geo: &geo_data }))
+        let rules = runtime::Routing { settings: &routing, geo: &geo_data };
+        let mut rt = match build_runtime(server, &self.tunnel.iface, Some(rules), true)
             .context("preparing xray config")
         {
             Ok(rt) => rt,
@@ -683,7 +754,8 @@ impl Connection {
         Some(move || {
             let r = respawn.lock().unwrap().clone();
             let geo_data = GeoData::load(r.assets.as_deref(), Some(&lists));
-            let mut rt = runtime::build(&t.server, &t.iface, Some(runtime::Routing { settings: &routing, geo: &geo_data }))
+            let rules = runtime::Routing { settings: &routing, geo: &geo_data };
+            let mut rt = build_runtime(&t.server, &t.iface, Some(rules), t.proxy.is_none())
                 .context("preparing xray config")?;
             if rt.bypass != t.bypass || rt.direct_socks.is_some() != t.direct_socks.is_some() {
                 return Ok(None);
@@ -768,6 +840,46 @@ fn keep_inbounds(config: &mut serde_json::Value, socks: u16, direct: Option<u16>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_runtime_limits_probes_without_editing_the_subscription() {
+        let server = Server::from_xray_config(serde_json::json!({
+            "outbounds": [{"protocol": "vless", "tag": "node", "settings": {"address": "192.0.2.1", "port": 443}}],
+            "observatory": {"subjectSelector": ["node"], "probeInterval": "-1s"}
+        })).unwrap();
+        let original = server.clone();
+        for tun in [false, true] {
+            let rt = build_runtime(&server, "eth0", None, tun).unwrap();
+            assert_eq!(rt.config["observatory"]["probeInterval"], "10s");
+            assert_eq!(rt.config["observatory"]["subjectSelector"][0], "node");
+        }
+        assert_eq!(server, original);
+    }
+
+    #[test]
+    fn limits_runaway_probes_and_keeps_balancer_checks() {
+        use serde_json::json;
+        for interval in ["-1s", "1ns", "1ms", "0.5s", "500ms100µs", "1μs"] {
+            let mut config = json!({"Observatory": {"probeinterval": interval}});
+            limit_background_probes(&mut config, false);
+            assert_eq!(config["Observatory"]["probeinterval"], "10s");
+        }
+        for interval in ["0s", "1s", "1000ms", "1m30s", "500ms500ms", "5m", "0.1s0.9s", "bad"] {
+            let mut config = json!({"observatory": {"probeInterval": interval}});
+            limit_background_probes(&mut config, true);
+            assert_eq!(config["observatory"]["probeInterval"], interval);
+        }
+        let mut config = json!({"burstObservatory": {
+            "subjectSelector": ["proxy"],
+            "pingConfig": {"destination": "https://example.org", "connectivity": "https://example.net"}
+        }});
+        let original = config.clone();
+        limit_background_probes(&mut config, false);
+        assert_eq!(config, original);
+        limit_background_probes(&mut config, true);
+        assert_eq!(config["burstObservatory"]["pingConfig"], json!({"destination": "https://example.org"}));
+        assert_eq!(config["burstObservatory"]["subjectSelector"], json!(["proxy"]));
+    }
 
     #[test]
     fn steam_bypass_respects_explicit_app_mode() {

@@ -212,7 +212,7 @@ struct App {
     /// country by Cloudflare's trace and, for a balancer, the node it picked.
     exit: Option<duoray_core::balancer::Trace>,
     exit_node: Option<String>,
-    exit_busy: bool,
+    exit_busy: Option<(u64, std::net::SocketAddr)>,
     /// Names of the active balancer's nodes that match a single server.
     node_names: std::collections::HashMap<String, String>,
     /// Speed test results by server key (see [`speed_jobs`]), this session.
@@ -387,7 +387,7 @@ fn main() -> anyhow::Result<()> {
         live_ping_busy: false,
         exit: None,
         exit_node: None,
-        exit_busy: false,
+        exit_busy: None,
         node_names: Default::default(),
         traffic: None,
         traffic_busy: false,
@@ -1237,7 +1237,7 @@ fn main() -> anyhow::Result<()> {
                 return;
             }
             let mut st = app.lock().unwrap();
-            measure_exit(&ui, &app, &mut st);
+            measure_exit(&ui, &app, &mut st, 0);
         }
     });
 
@@ -2154,7 +2154,7 @@ fn switch_connection(ui: &AppWindow, app: &Shared, force: bool) {
                         (st.exit, st.exit_node, st.traffic) = (None, None, None);
                         st.node_names = node_names.into_iter().collect();
                         measure_live_ping(&ui, &app, &mut st);
-                        measure_exit(&ui, &app, &mut st);
+                        measure_exit(&ui, &app, &mut st, EXIT_STARTUP_RETRIES);
                         render(&ui, &st);
                         drop(st);
                         follow_selection(&ui, &app);
@@ -2395,7 +2395,7 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
                     st.node_names = node_names.into_iter().collect();
                     // First reading right away, then every 5 s from the timer.
                     measure_live_ping(&ui, &app, &mut st);
-                    measure_exit(&ui, &app, &mut st);
+                    measure_exit(&ui, &app, &mut st, EXIT_STARTUP_RETRIES);
                 }
                 Ok(conn) => {
                     std::thread::spawn(move || conn.disconnect());
@@ -3741,16 +3741,20 @@ fn measure_traffic(ui: &AppWindow, app: &Shared, st: &mut App) {
     });
 }
 
+// Allow a balancer to warm up, then rely on the visible window's 30 s timer.
+const EXIT_STARTUP_RETRIES: u8 = 3;
+
 /// Where the connection comes out: the balancer's node (if any), then the
 /// exit country through the tunnel. Asked right after connecting and every
 /// 30 s while the window is shown; a failed reading keeps the last one.
-fn measure_exit(ui: &AppWindow, app: &Shared, st: &mut App) {
+fn measure_exit(ui: &AppWindow, app: &Shared, st: &mut App, retries: u8) {
     let (ConnState::Connected { .. }, Some(conn)) = (&st.conn_state, &st.conn) else { return };
-    if st.exit_busy {
+    // Hot switches reuse the watchdog generation but get a new SOCKS port.
+    let request = (st.conn_gen, conn.socks);
+    if st.exit_busy == Some(request) {
         return;
     }
-    st.exit_busy = true;
-    let generation = st.conn_gen;
+    st.exit_busy = Some(request);
     let (socks, user, pass) = (conn.socks, conn.user.clone(), conn.pass.clone());
     let balancer = conn.balancer.clone();
     let (ui_weak, app) = (ui.as_weak(), app.clone());
@@ -3765,20 +3769,24 @@ fn measure_exit(ui: &AppWindow, app: &Shared, st: &mut App) {
         };
         let _ = ui_weak.upgrade_in_event_loop(move |ui| {
             let mut st = app.lock().unwrap();
-            st.exit_busy = false;
-            if st.conn_gen != generation || !matches!(st.conn_state, ConnState::Connected { .. }) {
+            if st.exit_busy != Some(request) {
+                return;
+            }
+            st.exit_busy = None;
+            if st.conn_gen != request.0 || !matches!(st.conn_state, ConnState::Connected { .. }) {
                 return;
             }
             match trace {
                 Ok(t) => st.exit = Some(t),
-                // Right after connecting: retry every 2 s, not at the 30 s tick.
-                Err(_) if st.exit.is_none() => {
+                Err(_) if st.exit.is_none() && retries > 0 => {
                     let (ui_weak, app) = (ui.as_weak(), app.clone());
                     slint::Timer::single_shot(std::time::Duration::from_secs(2), move || {
                         let Some(ui) = ui_weak.upgrade() else { return };
                         let mut st = app.lock().unwrap();
-                        if st.conn_gen == generation {
-                            measure_exit(&ui, &app, &mut st);
+                        if st.conn_gen == request.0 && st.conn.as_ref().is_some_and(|c| c.socks == socks)
+                            && st.exit.is_none() && ui.window().is_visible() && !ui.window().is_minimized()
+                        {
+                            measure_exit(&ui, &app, &mut st, retries - 1);
                         }
                     });
                 }

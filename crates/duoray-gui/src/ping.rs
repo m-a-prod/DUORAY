@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use duoray_core::runtime;
 use duoray_core::server::Server;
 use duoray_core::store::{PingMode, PingSettings, ProxyPingMode};
 
@@ -218,7 +217,7 @@ pub fn through_server<T>(
     name: &str,
     job: impl FnOnce(SocketAddr, &str, &str) -> Result<T>,
 ) -> Result<T> {
-    let rt = runtime::build(server, iface, None)?;
+    let rt = connection::build_runtime(server, iface, None, true)?;
     std::fs::create_dir_all(run_dir)?;
     let config = run_dir.join(format!("{name}.json"));
     connection::write_private(&config, &serde_json::to_vec(&rt.config)?)?;
