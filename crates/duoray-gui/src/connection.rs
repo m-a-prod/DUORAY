@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 #[cfg(target_os = "macos")]
@@ -173,7 +175,7 @@ fn effective_routing(routing: &RoutingSettings, proxy: Option<u16>) -> RoutingSe
 /// stops instead of going around the VPN, and start xray again; if it will
 /// not come back, `on_failure` gets `true` (the tunnel is still up, blocking).
 /// `on_failure` is called (from another thread) if the TUN or xray dies,
-/// `on_uplink_change` (Linux) when the network moved to another interface:
+/// `on_uplink_change` when the physical route changes or macOS wakes:
 /// xray is bound to the old one, so the connection has to be made again.
 pub fn connect(
     server: &Server,
@@ -218,6 +220,8 @@ pub fn connect(
         None
     };
     let iface = settle(&cancel, physical_interface)?;
+    #[cfg(target_os = "macos")]
+    let initial_route = macos_uplink_route().filter(|(dev, _)| dev == &iface);
     // Fresh databases if downloaded, else the ones shipped with xray (then
     // tags missing there, like geoip:ru-whitelist, are skipped).
     let assets = geo.assets().map(Path::to_path_buf).or_else(|| find_xray().ok().and_then(|(_, a)| a));
@@ -387,51 +391,23 @@ pub fn connect(
             let mut moved = 0;
             // When xray was started again without a kill switch (see below).
             let mut restarts: Vec<Instant> = vec![];
-            let mut last_wall = SystemTime::now();
-            let mut last_mono = Instant::now();
             #[cfg(target_os = "macos")]
-            let initial_route = macos_uplink_route();
+            let mut uplink = MacUplink::new(initial_route);
             loop {
+                // Measure just the sleep, excluding slow helper calls and xray restarts.
+                #[cfg(target_os = "macos")]
+                let (wall, mono) = (SystemTime::now(), Instant::now());
                 std::thread::sleep(Duration::from_secs(2));
                 if gone(&closing) {
                     return;
                 }
-                let mono_elapsed = last_mono.elapsed();
-                let wall_elapsed = SystemTime::now().duration_since(last_wall).unwrap_or(Duration::ZERO);
-                last_wall = SystemTime::now();
-                last_mono = Instant::now();
-
                 #[cfg(target_os = "macos")]
                 {
-                    if sleep_wake_detected(wall_elapsed, mono_elapsed) {
-                        crate::diag::log(format!(
-                            "wake from sleep detected (wall {}s, mono {}s), reconnecting",
-                            wall_elapsed.as_secs(),
-                            mono_elapsed.as_secs()
-                        ));
-                        // Wait briefly for Wi-Fi / DHCP to re-associate after wake so
-                        // full_reconnect finds a default route; abort immediately if the
-                        // user disconnects meanwhile.
-                        let deadline = Instant::now() + Duration::from_secs(30);
-                        while uplink_interface().is_none() && Instant::now() < deadline {
-                            if gone(&closing) {
-                                return;
-                            }
-                            std::thread::sleep(Duration::from_secs(1));
-                        }
-                        if gone(&closing) {
-                            return;
-                        }
-                        return on_uplink_change();
-                    }
-                    match (macos_uplink_route(), &initial_route) {
-                        (Some(now), Some(orig)) if &now != orig => moved += 1,
-                        (Some((now_if, _)), None) if now_if != iface => moved += 1,
-                        _ => moved = 0,
-                    }
-                    if moved >= 2 {
-                        crate::diag::log("uplink route changed on macOS, reconnecting");
-                        return on_uplink_change();
+                    let woke = sleep_wake_detected(wall.elapsed().unwrap_or_default(), mono.elapsed());
+                    if uplink.needs_reconnect(&iface, macos_uplink_route(), woke) {
+                        // Only teardown stops this watchdog. The UI can be busy
+                        // switching servers, in which case retry on the next tick.
+                        on_uplink_change();
                     }
                 }
                 // Twice in a row: interfaces come and go for a moment while switching.
@@ -441,7 +417,7 @@ pub fn connect(
                         _ => moved = 0,
                     }
                     if moved >= 2 {
-                        return on_uplink_change();
+                        on_uplink_change();
                     }
                 }
                 let exited = xray.lock().unwrap().try_wait();
@@ -518,6 +494,10 @@ pub fn connect(
 }
 
 impl Connection {
+    pub fn server(&self) -> &Server {
+        &self.tunnel.server
+    }
+
     /// Whether switching to another server or routing settings can hot-swap
     /// xray and update the TUN in place without tearing down the TUN interface.
     pub fn can_switch(&self, routing: &RoutingSettings, proxy_port: Option<u16>, kill_switch: bool) -> bool {
@@ -894,6 +874,32 @@ mod tests {
     }
 
     #[test]
+    fn wake_waits_for_stable_route_and_retries_until_teardown() {
+        let route = || Some(("en0".into(), "192.168.1.1".into()));
+        let mut uplink = MacUplink::new(route());
+        assert!(!uplink.needs_reconnect("en0", None, true));
+        for _ in 0..60 {
+            assert!(!uplink.needs_reconnect("en0", None, false));
+        }
+        assert!(!uplink.needs_reconnect("en0", route(), false));
+        assert!(uplink.needs_reconnect("en0", route(), false));
+        assert!(uplink.needs_reconnect("en0", route(), false));
+    }
+
+    #[test]
+    fn uplink_ignores_transient_routes_and_tracks_gateway_changes() {
+        let mut uplink = MacUplink::new(None);
+        let tick = |uplink: &mut MacUplink, dev: &str, gateway: &str| {
+            uplink.needs_reconnect("en0", Some((dev.into(), gateway.into())), false)
+        };
+        assert!(!tick(&mut uplink, "en0", "192.168.1.1"));
+        assert!(!tick(&mut uplink, "en1", "192.168.1.1"));
+        assert!(!tick(&mut uplink, "en0", "192.168.1.1"));
+        assert!(!tick(&mut uplink, "en0", "10.0.0.1"));
+        assert!(tick(&mut uplink, "en0", "10.0.0.1"));
+    }
+
+    #[test]
     fn parses_macos_default_route_skipping_tunnels() {
         let sample = "\
 Routing tables
@@ -1049,6 +1055,42 @@ fn sleep_wake_detected(wall_elapsed: Duration, mono_elapsed: Duration) -> bool {
     const MONO_STALL_THRESHOLD: Duration = Duration::from_secs(15);
     wall_elapsed.saturating_sub(mono_elapsed) >= WALL_SKEW_THRESHOLD
         || mono_elapsed >= MONO_STALL_THRESHOLD
+}
+
+// Keep watching xray and the helper while Wi-Fi/DHCP recovers, even if
+// there is no usable default route for several minutes after wake.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct MacUplink {
+    original: Option<(String, String)>,
+    candidate: Option<(String, String)>,
+    waking: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacUplink {
+    fn new(original: Option<(String, String)>) -> Self {
+        Self { original, ..Default::default() }
+    }
+
+    fn needs_reconnect(&mut self, iface: &str, route: Option<(String, String)>, woke: bool) -> bool {
+        self.waking |= woke;
+        let Some(route) = route else {
+            self.candidate = None;
+            return false;
+        };
+        if self.original.is_none() && route.0 == iface {
+            self.original = Some(route.clone());
+        }
+        if !self.waking && self.original.as_ref() == Some(&route) {
+            self.candidate = None;
+            return false;
+        }
+        // Wait for the same physical route twice, including after wake.
+        let stable = !woke && self.candidate.as_ref() == Some(&route);
+        self.candidate = Some(route);
+        stable
+    }
 }
 
 /// Physical default `(interface, gateway)` on macOS from `netstat -rn -f inet`.
