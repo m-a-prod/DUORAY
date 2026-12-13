@@ -1301,14 +1301,6 @@ fn main() -> anyhow::Result<()> {
         // Time for a tiling compositor's size to be set by hand (niri msg).
         slint::Timer::single_shot(std::time::Duration::from_secs(5), move || {
             let ui = ui_weak.unwrap();
-            ui.set_conn_state("connected".into());
-            ui.set_conn_title(tr("Подключено").into());
-            ui.set_conn_server(tr("Wi-Fi • Авто-выбор").into());
-            ui.set_conn_node(tr("Нидерланды (Амстердам)").into());
-            ui.set_conn_exit_text(tr("Нидерланды").into());
-            ui.set_conn_exit_flag(flag_tile("NL", (42.0 * ui.window().scale_factor()).round() as u32).unwrap_or_default());
-            ui.set_conn_ping_text(tr("38 мс").into());
-            ui.set_conn_ping_level(1);
             // Speed results in every state, and one test under way.
             {
                 let mut st = app.lock().unwrap();
@@ -1334,6 +1326,25 @@ fn main() -> anyhow::Result<()> {
                 });
                 render(&ui, &st);
             }
+            // render() also sets the connection card from the idle demo store.
+            // Apply the connected state afterwards, including the full traffic line.
+            ui.set_conn_state("connected".into());
+            ui.set_conn_title(tr("Подключено").into());
+            ui.set_conn_server(tr("Wi-Fi • Авто-выбор").into());
+            ui.set_conn_node(tr("Нидерланды (Амстердам)").into());
+            ui.set_conn_exit_text(tr("Нидерланды").into());
+            let tile = (42.0 * ui.window().scale_factor() * ui.global::<Theme>().get_text_scale()).round() as u32;
+            ui.set_conn_exit_flag(flag_tile("NL", tile).unwrap_or_default());
+            ui.set_conn_ping_text(tr("38 мс").into());
+            ui.set_conn_ping_level(1);
+            ui.set_speed_testing(true);
+            let traffic = Traffic {
+                at: std::time::Instant::now(),
+                counters: (0, 0),
+                session: (153 << 20, 1070 << 20),
+                rate: (26.8 * 1024.0, 254.9 * 1024.0),
+            };
+            ui.set_conn_traffic(traffic.label().into());
             let ui_weak = ui.as_weak();
             slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
                 snapshot(ui_weak.unwrap().window(), &prefix.with_extension("demo.png"));
