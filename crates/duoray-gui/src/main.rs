@@ -433,7 +433,7 @@ fn main() -> anyhow::Result<()> {
         }
         apply_appearance(&ui, &st.store.settings);
         if !restore_selection(&ui, &st) {
-            // An empty "Мои серверы" is not listed: start on something that is.
+            // Prefer a subscription over an empty "Мои серверы" at startup.
             let shown = st.store.subscriptions.iter().position(|s| !s.is_manual() || !s.servers.is_empty());
             ui.set_current_sub(shown.map_or(-1, |i| i as i32));
         }
@@ -513,7 +513,7 @@ fn main() -> anyhow::Result<()> {
             // Preserve selection by identity, including when the list is sorted by ping.
             let next_row = selected.as_deref().and_then(|key| current(&ui, &st).and_then(|sub| row_of(&st, sub, key)));
             ui.set_current_server(next_row.map_or(-1, |row| row as i32));
-            // The last one gone: "Мои серверы" is no longer listed, show a subscription.
+            // Return to a subscription after deleting the last manual server.
             if current(&ui, &st).is_some_and(|s| s.servers.is_empty()) {
                 let first = st.store.subscriptions.iter().position(|s| !s.is_manual());
                 ui.set_current_sub(first.map_or(-1, |i| i as i32));
@@ -2632,10 +2632,10 @@ fn refresh(ui: &AppWindow, app: &Shared, device: &Arc<Device>, id: String) {
 
 fn render(ui: &AppWindow, st: &App) {
     diag::set_context(diag_context(ui, st));
-    let manual = st.store.subscriptions.iter().find(|s| s.is_manual());
+    let manual = st.store.subscriptions.iter().find(|s| s.is_manual() && !s.servers.is_empty());
     ui.set_manual_meta(manual.map_or_else(|| tr("Нет серверов").to_string(), sub_meta).into());
     ui.set_manual_selected(current(ui, st).is_some_and(Subscription::is_manual));
-    ui.set_has_manual(manual.is_some_and(|m| !m.servers.is_empty()));
+    ui.set_has_manual(manual.is_some());
     let subs: Vec<SubRow> = st
         .store
         .subscriptions

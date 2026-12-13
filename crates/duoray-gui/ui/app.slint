@@ -198,6 +198,16 @@ component SidebarScroll inherits ScrollView {
     }
 }
 
+component ConnectionTraffic inherits Text {
+    font-size: Theme.fs-caption;
+    color: Theme.muted;
+    preferred-width: 0px;
+    height: self.preferred-height;
+    wrap: word-wrap;
+    max-lines: 2;
+    overflow: elide;
+}
+
 component ServerStatus inherits HorizontalLayout {
     in property <ServerRow> server;
     spacing: 6px;
@@ -3279,7 +3289,7 @@ export component AppWindow inherits Window {
 
     in property <[SubRow]> subs;
     in property <bool> manual-selected;
-    // "Мои серверы" has servers: only then is it listed.
+    // Whether "Мои серверы" contains any servers.
     in property <bool> has-manual;
     in property <string> manual-meta;
     in property <[ServerRow]> servers;
@@ -3734,13 +3744,13 @@ export component AppWindow inherits Window {
         }
         HorizontalLayout {
             // ── Sidebar ─────────────────────────────────────────────
-            Rectangle {
-                // The two navigation labels need room even at the smallest
-                // window size. Only text scale and window width move the split.
+            sidebar := Rectangle {
+                // Match the 380px sidebar at the README window size. Live
+                // values and the page open on the right must not move the split.
                 min-width: clamp(304px * Theme.text-scale, 280px, 380px);
                 preferred-width: self.min-width;
                 max-width: 380px;
-                horizontal-stretch: 26;
+                horizontal-stretch: 32;
                 background: Theme.glassy ? Theme.card.with-alpha(0.45) : Theme.card;
                 // Edge line, for themes with an outline.
                 Rectangle {
@@ -3748,17 +3758,24 @@ export component AppWindow inherits Window {
                     width: 1px;
                     background: Theme.outline;
                 }
-                property <length> gap: self.height < 600px ? 8px : 14px;
+                property <bool> compact: self.height < 600px;
+                property <length> inset: 18px;
+                property <length> edge: compact ? 8px : inset;
+                property <length> gap: compact ? 6px : 14px;
+                property <length> row-padding: compact ? 6px : 12px;
+                property <length> action-inset: 8px;
+                // Leave one caption line below navigation on a full-height window.
+                property <length> footer: compact ? 0px : gap + 15px * Theme.text-scale;
                 SidebarScroll {
                     gap: parent.gap;
-                    x: 18px;
-                    y: parent.gap;
-                    // Allow 12px for the scrollbar outside the content margin.
-                    width: parent.width - 24px;
-                    height: max(0px, controls.y - self.y - parent.gap);
+                    x: parent.inset;
+                    y: parent.edge;
+                    // Material reserves 12px for each scrollbar, even when hidden.
+                    width: controls.width + 12px;
+                    height: max(0px, min(controls.y, status-area.y) - self.y - parent.gap) + 12px;
 
                     Rectangle {
-                        height: brand-symbol.height + 12px;
+                        height: brand-symbol.height + (sidebar.compact ? 8px : 12px);
                         background: transparent;
                         // Grey while off, powder pink when connected (as in the
                         // tray). Both stacked so the change cross-fades.
@@ -3798,9 +3815,9 @@ export component AppWindow inherits Window {
                         }
                     }
     
-                    // Share links added on their own, above fetched subscriptions;
-                    // listed once there are some (added with the «+» of ПОДПИСКИ).
-                    if root.has-manual: Rectangle {
+                    // Keep the subscription list in place when the first
+                    // manual server is added or the last one is removed.
+                    Rectangle {
                         height: manual-layout.preferred-height;
                         border-radius: Theme.radius;
                         background: root.manual-selected ? Theme.selection
@@ -3817,6 +3834,9 @@ export component AppWindow inherits Window {
                         }
                         manual-layout := VerticalLayout {
                             padding: 12px;
+                            padding-top: sidebar.row-padding;
+                            padding-bottom: sidebar.row-padding;
+                            padding-right: 48px;
                             spacing: 5px;
                             Text {
                                 text: @tr("Мои серверы");
@@ -3832,9 +3852,26 @@ export component AppWindow inherits Window {
                                 overflow: elide;
                             }
                         }
+                        IconButton {
+                            x: parent.width - self.width - sidebar.action-inset;
+                            y: (parent.height - self.height) / 2;
+                            icon: Icons.add;
+                            tint: root.manual-selected ? Theme.selected-fg : Theme.accent;
+                            accessible-role: button;
+                            accessible-label: @tr("Добавить");
+                            accessible-action-default => { self.clicked(); }
+                            clicked => {
+                                root.settings-open = false;
+                                root.routing-open = false;
+                                root.editor-open = false;
+                                root.add-error = "";
+                                root.adding = true;
+                            }
+                        }
                     }
     
                     HorizontalLayout {
+                        padding-right: sidebar.action-inset;
                         SectionLabel {
                             text: @tr("ПОДПИСКИ");
                             horizontal-stretch: 1;
@@ -3898,15 +3935,16 @@ export component AppWindow inherits Window {
                         font-size: Theme.fs-small;
                     }
     
-                    subs-list := ListView {
-                        min-height: root.subs.length > 0 ? 74px * Theme.text-scale : 0px;
-                        preferred-height: self.min-height;
+                    // One scrollbar for the whole pane, even when there is
+                    // less space above the controls than a single subscription.
+                    VerticalLayout {
+                        alignment: start;
                         vertical-stretch: 1;
+                        accessible-role: list;
                         for sub in root.subs: Rectangle {
                             height: sub-layout.preferred-height + 6px;
                             Rectangle {
                                 x: 0;
-                                // Gutter only when a scrollbar is actually shown.
                                 width: parent.width;
                                 y: 3px;
                                 height: parent.height - 6px;
@@ -3927,26 +3965,33 @@ export component AppWindow inherits Window {
                                 }
                                 sub-layout := VerticalLayout {
                                     padding: 12px;
-                                    // Room for the delete button only while it shows: the
-                                    // name, traffic and bar used to stop 36 px short.
-                                    padding-right: sub-touch.has-hover || del-touch.has-hover || del.confirming ? 48px : 12px;
+                                    padding-top: sidebar.row-padding;
+                                    padding-bottom: sidebar.row-padding;
                                     spacing: 5px;
-                                    if sub.name-parts.length == 0: Text {
-                                        text: sub.name;
-                                        font-size: Theme.fs-title;
-                                        font-weight: 700;
-                                        overflow: elide;
-                                        color: sub.index == root.current-sub ? Theme.selected-fg : Theme.fg;
-                                    }
-                                    if sub.name-parts.length > 0: RichName {
-                                        parts: sub.name-parts;
-                                        font-size: Theme.fs-title;
-                                        font-weight: 700;
-                                        color: sub.index == root.current-sub ? Theme.selected-fg : Theme.fg;
+                                    // The action shares the title line only. Hovering
+                                    // never shortens the usage bar or hides the date.
+                                    sub-title := HorizontalLayout {
+                                        padding-right: del.width + 4px;
+                                        if sub.name-parts.length == 0: Text {
+                                            text: sub.name;
+                                            font-size: Theme.fs-title;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                            color: sub.index == root.current-sub ? Theme.selected-fg : Theme.fg;
+                                        }
+                                        if sub.name-parts.length > 0: RichName {
+                                            parts: sub.name-parts;
+                                            font-size: Theme.fs-title;
+                                            font-weight: 700;
+                                            color: sub.index == root.current-sub ? Theme.selected-fg : Theme.fg;
+                                        }
                                     }
                                     Text {
                                         text: sub.meta;
                                         font-size: Theme.fs-caption;
+                                        height: self.preferred-height;
+                                        wrap: word-wrap;
+                                        max-lines: 2;
                                         overflow: elide;
                                         color: sub.index == root.current-sub ? Theme.selected-fg : Theme.muted;
                                     }
@@ -3974,9 +4019,9 @@ export component AppWindow inherits Window {
                                 del := Rectangle {
                                     property <bool> confirming: root.confirm-remove-index == sub.index;
                                     x: parent.width - self.width - 10px;
-                                    y: (parent.height - self.height) / 2;
+                                    y: sub-title.y + (sub-title.height - self.height) / 2;
                                     height: 28px;
-                                    width: confirming ? 86px : 28px;
+                                    width: confirming ? 86px * Theme.text-scale : 28px;
                                     border-radius: 14px;
                                     background: confirming ? Theme.danger
                                         : del-touch.has-hover ? Theme.danger.with-alpha(0.25) : Theme.fg.with-alpha(0.08);
@@ -3991,6 +4036,8 @@ export component AppWindow inherits Window {
                                     }
                                     if confirming: Text {
                                         text: @tr("Удалить?");
+                                        vertical-alignment: center;
+                                        horizontal-alignment: center;
                                         color: white;
                                         font-size: Theme.fs-small;
                                         font-weight: 700;
@@ -4173,10 +4220,10 @@ export component AppWindow inherits Window {
                     }
                 }
                 controls := VerticalLayout {
-                    x: 18px;
-                    width: parent.width - 36px;
+                    x: parent.inset;
+                    width: parent.width - 2 * parent.inset;
                     height: self.preferred-height;
-                    y: parent.height - self.height - parent.gap;
+                    y: parent.height - self.height - parent.edge - parent.footer;
                     spacing: parent.gap;
 
                     // Connection card
@@ -4188,11 +4235,13 @@ export component AppWindow inherits Window {
                         border-color: Theme.outline;
                         conn-layout := VerticalLayout {
                             padding: 14px;
-                            spacing: 10px;
+                            padding-top: sidebar.compact ? 10px : 14px;
+                            padding-bottom: self.padding-top;
+                            spacing: sidebar.compact ? 6px : 10px;
                             // Connected, exit known: status line, then the exit country
                             // with its flag and the server it goes through.
                             if root.has-exit: VerticalLayout {
-                                spacing: 10px;
+                                spacing: conn-layout.spacing;
                                 HorizontalLayout {
                                     spacing: 7px;
                                     VerticalLayout {
@@ -4246,6 +4295,9 @@ export component AppWindow inherits Window {
                                             font-size: Theme.fs-caption;
                                             color: Theme.muted;
                                             overflow: elide;
+                                        }
+                                        if root.conn-traffic != "": ConnectionTraffic {
+                                            text: root.conn-traffic;
                                         }
                                     }
                                 }
@@ -4309,15 +4361,10 @@ export component AppWindow inherits Window {
                                         color: root.conn-state == "failed" ? Theme.danger : Theme.muted;
                                         wrap: word-wrap;
                                     }
+                                    if root.conn-state == "connected" && root.conn-traffic != "": ConnectionTraffic {
+                                        text: root.conn-traffic;
+                                    }
                                 }
-                            }
-                            if root.conn-state == "connected" && root.conn-traffic != "": Text {
-                                text: root.conn-traffic;
-                                font-size: Theme.fs-caption;
-                                color: Theme.muted;
-                                horizontal-alignment: center;
-                                overflow: elide;
-                                preferred-width: 0px;
                             }
                             Button {
                                 text: root.conn-state == "connected" || root.conn-state == "blocked" ? @tr("Отключиться")
@@ -4333,13 +4380,13 @@ export component AppWindow inherits Window {
                         }
                     }
     
-                    // Let the buttons share the available padding instead of
-                    // forcing both labels' default 20px margins on each side.
+                    // Keep the original 5:4 split when either label changes to Back.
                     HorizontalLayout {
                         spacing: 8px;
                         Button {
-                            min-width: 40px;
-                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 5;
                             text: root.routing-open ? @tr("← К серверам") : @tr("Маршрутизация");
                             primary: root.routing-open;
                             clicked => {
@@ -4349,8 +4396,9 @@ export component AppWindow inherits Window {
                             }
                         }
                         Button {
-                            min-width: 40px;
-                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            preferred-width: 0px;
+                            horizontal-stretch: 4;
                             text: root.settings-open ? @tr("← К серверам") : @tr("Настройки");
                             primary: root.settings-open;
                             clicked => {
@@ -4363,42 +4411,51 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    if root.status != "" || root.pinging || root.speed-testing: HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.status;
+                }
+                // Long progress messages use space above the card. A ping, a
+                // speed test or a status change must never move the buttons.
+                status-area := HorizontalLayout {
+                    visible: root.status != "" || root.pinging || root.speed-testing;
+                    x: controls.x;
+                    width: controls.width;
+                    height: self.preferred-height;
+                    y: !self.visible || (!parent.compact && self.height <= 22px)
+                        ? controls.y + controls.height + parent.gap
+                        : controls.y - self.height - parent.gap;
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.status;
+                        font-size: Theme.fs-caption;
+                        overflow: elide;
+                        height: min(self.preferred-height, 80px * Theme.text-scale);
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    // Stops a running ping or speed test.
+                    if root.pinging || root.speed-testing: Rectangle {
+                        width: cancel-text.preferred-width + 16px;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: cancel-touch.has-hover ? Theme.danger.with-alpha(0.22) : Theme.fg.with-alpha(0.08);
+                        animate background { duration: 120ms; easing: ease-out; }
+                        cancel-text := Text {
+                            text: @tr("Отмена");
                             font-size: Theme.fs-caption;
-                            overflow: elide;
-                            height: min(self.preferred-height, 80px * Theme.text-scale);
-                            color: Theme.muted;
+                            font-weight: 600;
+                            color: cancel-touch.has-hover ? Theme.danger : Theme.fg;
+                            horizontal-alignment: center;
                             vertical-alignment: center;
-                            wrap: word-wrap;
                         }
-                        // Stops a running ping or speed test.
-                        if root.pinging || root.speed-testing: Rectangle {
-                            width: cancel-text.preferred-width + 16px;
-                            height: 22px;
-                            border-radius: 11px;
-                            background: cancel-touch.has-hover ? Theme.danger.with-alpha(0.22) : Theme.fg.with-alpha(0.08);
-                            animate background { duration: 120ms; easing: ease-out; }
-                            cancel-text := Text {
-                                text: @tr("Отмена");
-                                font-size: Theme.fs-caption;
-                                font-weight: 600;
-                                color: cancel-touch.has-hover ? Theme.danger : Theme.fg;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                            cancel-touch := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    if root.pinging {
-                                        root.cancel-ping();
-                                    } else {
-                                        // Stops the running speed tests.
-                                        root.speed-test-all();
-                                    }
+                        cancel-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if root.pinging {
+                                    root.cancel-ping();
+                                } else {
+                                    // Stops the running speed tests.
+                                    root.speed-test-all();
                                 }
                             }
                         }
@@ -4410,7 +4467,7 @@ export component AppWindow inherits Window {
             Rectangle {
             min-width: 0px;
             preferred-width: 740px;
-            horizontal-stretch: 74;
+            horizontal-stretch: 68;
             routing-page := RoutingPage {
                 visible: root.routing-open && !root.editor-open;
             }
