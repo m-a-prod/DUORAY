@@ -185,16 +185,69 @@ component Chip inherits Rectangle {
     }
 }
 
-// Keep the connection controls within reach when the subscriptions and
-// notices above them need more vertical space than the window provides.
-component SidebarScroll inherits ScrollView {
+// Scroll the subscriptions with a transient handle in the existing right
+// margin. Neither the handle nor its hit area changes the width of a row.
+component SidebarScroll inherits Rectangle {
     in property <length> gap;
-    content-width: self.visible-width;
-    content-height: max(self.visible-height, items.preferred-height);
-    items := VerticalLayout {
-        width: root.visible-width;
-        spacing: root.gap;
-        @children
+    in property <length> gutter;
+    in property <length> header-space;
+    out property <length> offset: view.content-y;
+    property <length> overflow: max(0px, view.content-height - view.height);
+    view := Flickable {
+        x: 0;
+        width: root.width - root.gutter;
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, items.preferred-height);
+        flicked => {
+            if fade.running { fade.restart(); } else { fade.start(); }
+        }
+        items := VerticalLayout {
+            width: view.width;
+            padding-top: root.header-space;
+            spacing: root.gap;
+            @children
+        }
+    }
+    fade := Timer {
+        running: false;
+        interval: 850ms;
+        triggered => { self.stop(); }
+    }
+    rail := TouchArea {
+        x: view.width;
+        width: root.gutter;
+        enabled: root.overflow > 0px;
+        property <length> travel: max(1px, self.height - thumb.height);
+        property <length> grab;
+        function drag-thumb() {
+            view.content-y = -root.overflow * clamp((self.mouse-y - self.grab) / self.travel, 0, 1);
+        }
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                self.grab = self.mouse-y - thumb.y;
+                if self.grab < 0px || self.grab > thumb.height {
+                    self.grab = thumb.height / 2;
+                    self.drag-thumb();
+                }
+            }
+        }
+        moved => {
+            if self.pressed { self.drag-thumb(); }
+        }
+        scroll-event(event) => {
+            view.content-y = clamp(view.content-y + event.delta-y, -root.overflow, 0px);
+            return accept;
+        }
+        thumb := Rectangle {
+            width: rail.has-hover || rail.pressed ? 5px : 3px;
+            height: min(parent.height / 2, clamp(parent.height * parent.height / max(1px, view.content-height), 24px, 72px));
+            y: rail.travel * clamp(-view.content-y / max(1px, root.overflow), 0, 1);
+            border-radius: self.width / 2;
+            background: Theme.fg;
+            opacity: !rail.enabled ? 0 : rail.pressed ? 0.55 : rail.has-hover ? 0.38 : fade.running ? 0.24 : 0;
+            animate opacity { duration: 140ms; easing: ease-out; }
+        }
     }
 }
 
@@ -3766,13 +3819,18 @@ export component AppWindow inherits Window {
                 property <length> action-inset: 8px;
                 // Leave one caption line below navigation on a full-height window.
                 property <length> footer: compact ? 0px : gap + 15px * Theme.text-scale;
-                SidebarScroll {
-                    gap: parent.gap;
+                property <length> available: max(0px, min(controls.y, status-area.y) - edge - gap);
+                property <length> header-height: sidebar-header.preferred-height + gap;
+                // Only let the header scroll away if pinning it would leave
+                // less than a row for the list in a short window.
+                property <bool> pin-header: available >= header-height + 80px * Theme.text-scale;
+                sidebar-header := VerticalLayout {
                     x: parent.inset;
-                    y: parent.edge;
-                    // Material reserves 12px for each scrollbar, even when hidden.
-                    width: controls.width + 12px;
-                    height: max(0px, min(controls.y, status-area.y) - self.y - parent.gap) + 12px;
+                    y: parent.edge + (parent.pin-header ? 0px : subscriptions.offset);
+                    width: controls.width;
+                    height: self.preferred-height;
+                    spacing: parent.gap;
+                    z: 1;
 
                     Rectangle {
                         height: brand-symbol.height + (sidebar.compact ? 8px : 12px);
@@ -3927,7 +3985,15 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-    
+                }
+                subscriptions := SidebarScroll {
+                    gap: parent.gap;
+                    gutter: parent.inset;
+                    x: parent.inset;
+                    width: parent.width - self.x;
+                    y: parent.edge + (parent.pin-header ? parent.header-height : 0px);
+                    height: parent.available - (self.y - parent.edge);
+                    header-space: parent.pin-header ? 0px : parent.header-height;
                     if root.subs.length == 0 && !root.has-manual: Text {
                         text: @tr("Пока пусто. Добавьте ссылку на подписку или сервер.");
                         color: Theme.muted;
@@ -3935,8 +4001,6 @@ export component AppWindow inherits Window {
                         font-size: Theme.fs-small;
                     }
     
-                    // One scrollbar for the whole pane, even when there is
-                    // less space above the controls than a single subscription.
                     VerticalLayout {
                         alignment: start;
                         vertical-stretch: 1;
@@ -3950,7 +4014,7 @@ export component AppWindow inherits Window {
                                 height: parent.height - 6px;
                                 border-radius: Theme.radius;
                                 background: sub.index == root.current-sub ? Theme.selection
-                                    : sub-touch.has-hover ? Theme.tonal : transparent;
+                                    : sub-touch.has-hover || del-touch.has-hover || del.confirming ? Theme.tonal : transparent;
                                 animate background { duration: 140ms; easing: ease-out; }
                                 sub-touch := TouchArea {
                                     mouse-cursor: pointer;
@@ -3967,11 +4031,13 @@ export component AppWindow inherits Window {
                                     padding: 12px;
                                     padding-top: sidebar.row-padding;
                                     padding-bottom: sidebar.row-padding;
+                                    // An error below the usage bar puts the bar beside the button.
+                                    padding-right: 12px + (sub.error != "" ? del.space : 0px);
                                     spacing: 5px;
-                                    // The action shares the title line only. Hovering
-                                    // never shortens the usage bar or hides the date.
-                                    sub-title := HorizontalLayout {
-                                        padding-right: del.width + 4px;
+                                    // Reserve the button's space even before hover.
+                                    VerticalLayout {
+                                        spacing: parent.spacing;
+                                        padding-right: sub.error == "" ? del.space : 0px;
                                         if sub.name-parts.length == 0: Text {
                                             text: sub.name;
                                             font-size: Theme.fs-title;
@@ -3985,15 +4051,16 @@ export component AppWindow inherits Window {
                                             font-weight: 700;
                                             color: sub.index == root.current-sub ? Theme.selected-fg : Theme.fg;
                                         }
-                                    }
-                                    Text {
-                                        text: sub.meta;
-                                        font-size: Theme.fs-caption;
-                                        height: self.preferred-height;
-                                        wrap: word-wrap;
-                                        max-lines: 2;
-                                        overflow: elide;
-                                        color: sub.index == root.current-sub ? Theme.selected-fg : Theme.muted;
+                                        meta := Text {
+                                            text: sub.meta;
+                                            font-size: Theme.fs-caption;
+                                            // Keep the row still while the confirmation expands and closes.
+                                            height: del.width > del.height ? del.meta-height : self.preferred-height;
+                                            wrap: word-wrap;
+                                            max-lines: 2;
+                                            overflow: elide;
+                                            color: sub.index == root.current-sub ? Theme.selected-fg : Theme.muted;
+                                        }
                                     }
                                     if sub.usage >= 0: Rectangle {
                                         height: 4px;
@@ -4018,8 +4085,10 @@ export component AppWindow inherits Window {
                                 // Delete: fades in on hover, second click confirms.
                                 del := Rectangle {
                                     property <bool> confirming: root.confirm-remove-index == sub.index;
+                                    property <length> space: self.width + 4px;
+                                    property <length> meta-height: meta.preferred-height;
                                     x: parent.width - self.width - 10px;
-                                    y: sub-title.y + (sub-title.height - self.height) / 2;
+                                    y: (parent.height - self.height) / 2;
                                     height: 28px;
                                     width: confirming ? 86px * Theme.text-scale : 28px;
                                     border-radius: 14px;
@@ -4049,6 +4118,7 @@ export component AppWindow inherits Window {
                                                 root.confirm-remove-index = -1;
                                                 root.remove-sub(sub.index);
                                             } else {
+                                                del.meta-height = meta.height;
                                                 root.confirm-remove-index = sub.index;
                                             }
                                         }
