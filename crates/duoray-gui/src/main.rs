@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use duoray_core::device::Device;
+use duoray_core::helper_proto::TunStack;
 use duoray_core::identity::{self, HappSpoof, SubIdentityMode};
 use duoray_core::server::{Server, display_name};
 use duoray_core::store::{self, SpeedSource, Store, Subscription};
@@ -906,6 +907,9 @@ fn main() -> anyhow::Result<()> {
         move |path| import_file(&ui_weak.unwrap(), &app, &device, std::path::Path::new(path.as_str()))
     });
 
+    ui.set_tun_stacks(ModelRc::new(VecModel::from(
+        TunStack::AVAILABLE.iter().map(|s| s.label().into()).collect::<Vec<_>>(),
+    )));
     // ── Settings page ───────────────────────────────────────────
     ui.on_open_settings({
         let (ui_weak, app, device) = (ui.as_weak(), app.clone(), device.clone());
@@ -942,6 +946,7 @@ fn main() -> anyhow::Result<()> {
             ui.set_kill_switch(st.store.settings.kill_switch);
             ui.set_pause_tailscale_dns(st.store.settings.pause_tailscale_dns);
             ui.set_proxy_mode(st.store.settings.proxy_mode);
+            ui.set_tun_stack_index(TunStack::AVAILABLE.iter().position(|s| *s == st.store.settings.tun_stack).unwrap_or(0) as i32);
             ui.set_proxy_port(st.store.settings.proxy_port.to_string().into());
             ui.set_duoray_version(format!("{} ({})", env!("CARGO_PKG_VERSION"), update::BUILD).into());
             ui.set_text_scale_choice(format!("{}%", st.store.settings.text_scale).into());
@@ -2174,7 +2179,7 @@ fn switch_connection(ui: &AppWindow, app: &Shared, force: bool) {
     let proxy_port = st.store.settings.proxy_mode.then_some(st.store.settings.proxy_port);
     let kill_switch = st.store.settings.kill_switch;
     let siblings = current(ui, &st).map(|s| s.servers.clone()).unwrap_or_default();
-    let can_hot_swap = st.conn.as_ref().is_some_and(|c| c.can_switch(&routing, proxy_port, kill_switch));
+    let can_hot_swap = st.conn.as_ref().is_some_and(|c| c.can_switch(&routing, proxy_port, kill_switch, st.store.settings.tun_stack));
     let conn = st.conn.take();
 
     if can_hot_swap && let Some(conn) = conn {
@@ -2397,6 +2402,7 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
     let routing = st.store.settings.routing.clone();
     let proxy_port = st.store.settings.proxy_mode.then_some(st.store.settings.proxy_port);
     let kill_switch = st.store.settings.kill_switch;
+    let stack = st.store.settings.tun_stack;
     #[cfg(target_os = "macos")]
     let pause_tailscale_dns = st.store.settings.pause_tailscale_dns;
     render(ui, &st);
@@ -2431,7 +2437,7 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
             &routing,
             &geo,
             connection::Options {
-                proxy_port, kill_switch, cancel,
+                proxy_port, stack, kill_switch, cancel,
                 #[cfg(target_os = "macos")]
                 pause_tailscale_dns,
             },
@@ -3239,6 +3245,11 @@ fn save_settings_from_ui(ui: &AppWindow, app: &Shared) {
     }
     let mode = (st.store.settings.proxy_mode, st.store.settings.proxy_port);
     st.store.settings.proxy_mode = ui.get_proxy_mode();
+    // A stack change takes effect on the next connection. Changing the
+    // selection alone must not tear down the current tunnel.
+    if let Some(stack) = TunStack::AVAILABLE.get(ui.get_tun_stack_index() as usize) {
+        st.store.settings.tun_stack = *stack;
+    }
     // Below 1024 takes root; a port typed digit by digit is saved on every
     // keystroke, and "2" of "20808" made the reconnect fail ("port 2 is used").
     if let Some(port) = ui.get_proxy_port().trim().parse::<u16>().ok().filter(|&p| p >= 1024) {

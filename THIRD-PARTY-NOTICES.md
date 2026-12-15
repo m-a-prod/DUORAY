@@ -16,7 +16,8 @@ built from, the following third-party work.
 | Component | License | Notes |
 |---|---|---|
 | [Slint](https://slint.dev) | GPL-3.0-only (chosen of its GPL-3.0 / royalty-free / commercial licenses) | UI toolkit. |
-| [Duotun](https://github.com/m-a-prod/DUOTUN) | MIT | TUN tunnel, by DUALIZM. |
+| [DUOTUN](https://github.com/m-a-prod/DUOTUN) | MIT | TUN tunnel, by DUALIZM. |
+| [gVisor netstack](https://github.com/google/gvisor) | Apache-2.0 | Embedded in DUOTUN for macOS and Linux on arm64 and x86_64. Go dependency licenses are in `LICENSE-netstack.txt`. |
 | Rust crates | MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, MPL-2.0 and others | Full list with every license text: `THIRD-PARTY-CRATES.txt` (`packaging/licenses/generate.sh`). |
 | [Material Design Icons](https://github.com/google/material-design-icons) | Apache-2.0 | `crates/duoray-gui/ui/icons/`. © Google. |
 | [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) 2.051 (Windows build only) | OFL-1.1 | `crates/duoray-gui/assets/fonts/`, colour emoji in names. © Google. License: `crates/duoray-gui/assets/fonts/OFL-NotoColorEmoji.txt`. |

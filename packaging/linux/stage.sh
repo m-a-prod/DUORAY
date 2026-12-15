@@ -4,7 +4,8 @@
 # tarball AUR uses) are made from this tree by packages.sh.
 #
 # Usage: packaging/linux/stage.sh [x86_64|aarch64]   (default: this machine)
-# Needs: rustup target for <arch>-unknown-linux-gnu, zig, cargo-zigbuild, curl.
+# Needs: rustup target for <arch>-unknown-linux-gnu, zig, cargo-zigbuild,
+# Go with cgo, a target C compiler and curl.
 set -eu
 cd "$(dirname "$0")/../.."
 
@@ -47,5 +48,6 @@ install -d "$ROOT/usr/bin"
 ln -sfn ../lib/duoray/duoray "$ROOT/usr/bin/duoray"
 install -Dm644 packaging/linux/duoray.desktop "$ROOT/usr/share/applications/duoray.desktop"
 install -Dm644 crates/duoray-gui/assets/duoray-256.png "$ROOT/usr/share/icons/hicolor/256x256/apps/duoray.png"
+install -Dm644 ../DUOTUN/netstack/LICENSES.txt "$ROOT/usr/share/licenses/duoray/LICENSE-netstack.txt"
 install -Dm644 -t "$ROOT/usr/share/licenses/duoray" LICENSE LICENSE-EXCEPTION.md THIRD-PARTY-NOTICES.md THIRD-PARTY-CRATES.txt
 echo "staged $ROOT"

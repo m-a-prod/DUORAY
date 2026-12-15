@@ -1008,6 +1008,143 @@ component FieldLabel inherits Text {
     vertical-alignment: center;
 }
 
+// The labels describe the app-facing TCP stack and UDP input. Both paths
+// share DUOTUN's routing and the same Xray upstream for VPN traffic.
+component StackLane inherits HorizontalLayout {
+    in property <string> protocol;
+    in property <string> handler;
+    property <bool> gvisor: root.handler == "gVisor";
+    height: 24px * Theme.text-scale;
+    spacing: 7px;
+    Text {
+        text: root.protocol;
+        width: 28px * Theme.text-scale;
+        font-size: Theme.fs-small;
+        color: Theme.muted;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    Path {
+        width: 17px;
+        height: 10px;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 17;
+        viewbox-height: 10;
+        commands: "M1 5 H15 M11 1 L15 5 L11 9";
+        stroke: Theme.muted;
+        stroke-width: 1.2px;
+        stroke-line-cap: round;
+    }
+    Rectangle {
+        width: 78px * Theme.text-scale;
+        border-width: 1px;
+        border-radius: 6px;
+        border-color: root.gvisor ? Theme.accent.with-alpha(0.45) : Theme.line;
+        background: root.gvisor ? Theme.accent.with-alpha(0.10) : transparent;
+        Text {
+            text: root.handler;
+            font-size: Theme.fs-small;
+            font-weight: 600;
+            color: root.gvisor ? Theme.accent : Theme.fg;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component StackDiagram inherits HorizontalLayout {
+    in property <string> stack;
+    property <string> system: Platform.os == OperatingSystemType.macos ? "macOS" : "Linux";
+    height: 54px * Theme.text-scale;
+    spacing: 8px;
+    alignment: start;
+    Text {
+        text: "TUN";
+        font-size: Theme.fs-body;
+        font-weight: 600;
+        color: Theme.fg;
+        vertical-alignment: center;
+    }
+    Path {
+        width: 34px * Theme.text-scale;
+        height: 30px * Theme.text-scale;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 34;
+        viewbox-height: 30;
+        commands: "M0 15 H6 C19 15 15 0 28 0 H34 M6 15 C19 15 15 30 28 30 H34";
+        stroke: Theme.muted;
+        stroke-width: 1.2px;
+        stroke-line-cap: round;
+    }
+    VerticalLayout {
+        spacing: 6px * Theme.text-scale;
+        StackLane {
+            protocol: "TCP";
+            handler: root.stack == "gVisor" ? "gVisor" : root.system;
+        }
+        StackLane {
+            protocol: "UDP";
+            handler: root.stack == "System" ? "DUOTUN" : "gVisor";
+        }
+    }
+    Path {
+        width: 34px * Theme.text-scale;
+        height: 30px * Theme.text-scale;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 34;
+        viewbox-height: 30;
+        commands: "M0 0 H4 C15 0 13 15 24 15 H33 M0 30 H4 C15 30 13 15 24 15 M29 11 L33 15 L29 19";
+        stroke: Theme.muted;
+        stroke-width: 1.2px;
+        stroke-line-cap: round;
+    }
+    Text {
+        text: "Xray";
+        font-size: Theme.fs-body;
+        font-weight: 600;
+        color: Theme.fg;
+        vertical-alignment: center;
+    }
+}
+
+component StackSetting inherits VerticalLayout {
+    in property <[string]> stacks;
+    in-out property <int> index;
+    callback changed();
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 12px;
+        FieldLabel {
+            text: @tr("Стек TUN");
+        }
+        choice := ComboBox {
+            model: root.stacks;
+            current-index <=> root.index;
+            selected => { root.changed(); }
+        }
+    }
+    Rectangle {
+        property <bool> side-by-side: self.width >= flow.preferred-width + 250px * Theme.text-scale;
+        height: self.side-by-side ? max(flow.height, note.preferred-height) : flow.height + 8px + note.preferred-height;
+        flow := StackDiagram {
+            stack: choice.current-value;
+            x: 0px;
+            y: 0px;
+            width: self.preferred-width;
+        }
+        note := Text {
+            x: parent.side-by-side ? flow.width + 24px : 0px;
+            y: parent.side-by-side ? (parent.height - self.height) / 2 : flow.height + 8px;
+            width: parent.width - self.x;
+            height: self.preferred-height;
+            text: @tr("Выбор применится при следующем подключении.");
+            font-size: Theme.fs-small;
+            color: Theme.muted;
+            wrap: word-wrap;
+        }
+    }
+}
+
 component SettingsCard inherits Rectangle {
     background: Theme.card;
     border-radius: Theme.radius;
@@ -1203,6 +1340,8 @@ component SettingsPage inherits Rectangle {
     in-out property <bool> filter-enabled;
     in-out property <bool> close-to-tray: true;
     in-out property <bool> proxy-mode;
+    in property <[string]> tun-stacks;
+    in-out property <int> tun-stack-index;
     in-out property <bool> autostart;
     in-out property <bool> autoconnect;
     in-out property <bool> kill-switch;
@@ -1430,6 +1569,12 @@ component SettingsPage inherits Rectangle {
                         toggled => {
                             root.changed();
                         }
+                    }
+                    if !root.proxy-mode && root.tun-stacks.length > 1: Divider { }
+                    if !root.proxy-mode && root.tun-stacks.length > 1: StackSetting {
+                        stacks: root.tun-stacks;
+                        index <=> root.tun-stack-index;
+                        changed => { root.changed(); }
                     }
                     if Platform.os == OperatingSystemType.macos && !root.proxy-mode: Divider { }
                     if Platform.os == OperatingSystemType.macos && !root.proxy-mode: ToggleRow {
@@ -3454,6 +3599,8 @@ export component AppWindow inherits Window {
     in-out property <bool> filter-enabled <=> settings-page.filter-enabled;
     in-out property <bool> close-to-tray <=> settings-page.close-to-tray;
     in-out property <bool> proxy-mode <=> settings-page.proxy-mode;
+    in-out property <[string]> tun-stacks <=> settings-page.tun-stacks;
+    in-out property <int> tun-stack-index <=> settings-page.tun-stack-index;
     in-out property <bool> autostart <=> settings-page.autostart;
     in-out property <bool> autoconnect <=> settings-page.autoconnect;
     in-out property <bool> kill-switch <=> settings-page.kill-switch;

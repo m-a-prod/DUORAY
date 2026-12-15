@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 /// v4: system proxy on macOS (`Request::SystemProxy`).
 /// v5: routing private networks through the TUN (`TunRequest::route_private`).
 /// v6: hot-swapping upstream SOCKS, bypass routes and apps in place (`Request::Switch`).
-pub const PROTOCOL: u32 = 6;
+/// v7: selectable TCP/IP stack. Older clients still get System.
+pub const PROTOCOL: u32 = 7;
 /// Oldest helper the GUI still works with (without the newer features).
 pub const MIN_PROTOCOL: u32 = 2;
 /// First protocol with per-app routing.
@@ -31,6 +32,32 @@ pub const PROTOCOL_PROXY: u32 = 4;
 pub const PROTOCOL_PRIVATE: u32 = 5;
 /// First protocol with in-place TUN upstream switching.
 pub const PROTOCOL_SWITCH: u32 = 6;
+pub const PROTOCOL_STACK: u32 = 7;
+
+/// Stable wire/storage names, independent of the order in Settings.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunStack {
+    #[default]
+    System,
+    Gvisor,
+    Mixed,
+}
+
+impl TunStack {
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), any(target_arch = "aarch64", target_arch = "x86_64")))]
+    pub const AVAILABLE: &'static [Self] = &[Self::System, Self::Gvisor, Self::Mixed];
+    #[cfg(not(all(any(target_os = "linux", target_os = "macos"), any(target_arch = "aarch64", target_arch = "x86_64"))))]
+    pub const AVAILABLE: &'static [Self] = &[Self::System];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Gvisor => "gVisor",
+            Self::Mixed => "Mixed",
+        }
+    }
+}
 
 #[cfg(unix)]
 pub const SOCKET_PATH: &str = "/var/run/duoray-helper.sock";
@@ -83,6 +110,8 @@ pub struct TunRequest {
     /// Proxy server addresses that must bypass the TUN.
     pub bypass: Vec<IpAddr>,
     pub ipv6: bool,
+    #[serde(default)]
+    pub stack: TunStack,
     /// Per-app routing (protocol 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<AppsRequest>,
@@ -144,6 +173,7 @@ mod tests {
             pass: "p".into(),
             bypass: vec!["1.2.3.4".parse().unwrap()],
             ipv6: true,
+            stack: TunStack::Mixed,
             apps: None,
             route_private: true,
             ignore_pid: Some(4242),
@@ -151,7 +181,7 @@ mod tests {
         let mut buf = vec![];
         write_msg(&mut buf, &req).unwrap();
         let back: Request = read_msg(&mut buf.as_slice()).unwrap().unwrap();
-        assert!(matches!(back, Request::Start(t) if t.user == "u" && t.route_private && t.ignore_pid == Some(4242)));
+        assert!(matches!(back, Request::Start(t) if t.user == "u" && t.stack == TunStack::Mixed && t.route_private && t.ignore_pid == Some(4242)));
         assert!(read_msg::<_, Request>(&mut &b""[..]).unwrap().is_none());
 
         let sw = Request::Switch(SwitchRequest {
@@ -168,12 +198,12 @@ mod tests {
         assert!(matches!(back, Request::Switch(s) if s.socks.port() == 2080 && s.user == "u2" && s.ignore_pid == Some(9001)));
     }
 
-    /// A v2 client's request (no `apps`, `route_private` or `ignore_pid`) still parses in a v6 helper.
+    /// A v2 client's request (no `apps`, `route_private` or `ignore_pid`) defaults to the system stack.
     #[test]
     fn v2_request_parses() {
         let line = br#"{"cmd":"start","socks":"127.0.0.1:1","user":"u","pass":"p","bypass":[],"ipv6":true}
 "#;
         let back: Request = read_msg(&mut &line[..]).unwrap().unwrap();
-        assert!(matches!(back, Request::Start(t) if t.apps.is_none() && !t.route_private && t.ignore_pid.is_none()));
+        assert!(matches!(back, Request::Start(t) if t.stack == TunStack::System && t.apps.is_none() && !t.route_private && t.ignore_pid.is_none()));
     }
 }

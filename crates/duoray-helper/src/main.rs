@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(unix)]
 use anyhow::Context;
 use anyhow::{Result, bail};
-use duoray_core::helper_proto::{PROTOCOL, Request, Response, TunRequest};
+use duoray_core::helper_proto::{PROTOCOL, Request, Response, TunRequest, TunStack};
 use duotun::socks5::Socks5;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, watch};
@@ -333,6 +333,11 @@ async fn unset_system_proxy() {
 async fn start(req: TunRequest) -> Result<(Session, String)> {
     validate(&req)?;
     let mut cfg = duotun::Config {
+        stack: match req.stack {
+            TunStack::System => duotun::Stack::System,
+            TunStack::Gvisor => duotun::Stack::Gvisor,
+            TunStack::Mixed => duotun::Stack::Mixed,
+        },
         socks: Socks5 {
             server: req.socks,
             auth: Some((req.user, req.pass)),
@@ -358,7 +363,7 @@ async fn start(req: TunRequest) -> Result<(Session, String)> {
     if !req.ipv6 {
         cfg.v6 = None;
     }
-    info!(socks = %cfg.socks.server, bypass = ?cfg.bypass, "starting TUN");
+    info!(stack = ?cfg.stack, socks = %cfg.socks.server, bypass = ?cfg.bypass, "starting TUN");
 
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let (ready_tx, ready_rx) = oneshot::channel::<(String, duotun::TunHandle)>();

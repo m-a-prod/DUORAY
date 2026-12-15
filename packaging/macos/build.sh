@@ -5,6 +5,7 @@
 # notarized: on first start the user opens it with right click → Open.
 #
 # Usage: packaging/macos/build.sh [aarch64|x86_64]   (default: this machine)
+# Building the embedded DUOTUN netstack requires Go with cgo and Clang.
 # MACOS_MIN=10.15 builds for an older macOS (a test build for old Intel Macs;
 # the bundled xray is built with a Go that officially wants macOS 11).
 set -eu
@@ -47,6 +48,7 @@ unzip -q "$WORK/xray.zip" -d "$WORK/xray"
 install -m 755 "$BIN/duoray" "$BIN/duoray-helper" "$WORK/xray/xray" "$APP/Contents/MacOS/"
 install -m 644 "$WORK/xray/geoip.dat" "$WORK/xray/geosite.dat" "$APP/Contents/MacOS/"
 install -m 644 "$WORK/xray/LICENSE" "$APP/Contents/Resources/LICENSE-xray.txt"
+install -m 644 ../DUOTUN/netstack/LICENSES.txt "$APP/Contents/Resources/LICENSE-netstack.txt"
 install -m 644 LICENSE LICENSE-EXCEPTION.md THIRD-PARTY-NOTICES.md THIRD-PARTY-CRATES.txt "$APP/Contents/Resources/"
 
 # Icon: an iconset from the 256 px PNG.

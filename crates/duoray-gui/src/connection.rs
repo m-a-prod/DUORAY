@@ -14,7 +14,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail};
 #[cfg(target_os = "macos")]
 use duoray_core::helper_proto::PROTOCOL_PROXY;
-use duoray_core::helper_proto::{AppsRequest, PROTOCOL_APPS, PROTOCOL_PRIVATE, PROTOCOL_SWITCH, SwitchRequest, TunRequest};
+use duoray_core::helper_proto::{AppsRequest, PROTOCOL_APPS, PROTOCOL_PRIVATE, PROTOCOL_STACK, PROTOCOL_SWITCH, SwitchRequest, TunRequest, TunStack};
 use duoray_core::routing::AppMode;
 use duoray_core::geo::GeoDir;
 use duoray_core::routing::{GeoData, RoutingSettings};
@@ -87,6 +87,7 @@ pub struct Connection {
 struct TunnelInputs {
     /// Proxy mode: the system proxy's port, no TUN.
     proxy: Option<u16>,
+    stack: TunStack,
     kill_switch: bool,
     run_dir: PathBuf,
     server: Server,
@@ -114,6 +115,7 @@ struct Respawn {
 pub struct Options {
     /// Proxy mode: no TUN; the system proxy points at xray on this port.
     pub proxy_port: Option<u16>,
+    pub stack: TunStack,
     /// Keep the tunnel and restart xray if it dies (see [`connect`]).
     pub kill_switch: bool,
     #[cfg(target_os = "macos")]
@@ -262,7 +264,7 @@ pub fn connect(
 ) -> Result<Connection, ConnectError> {
     #[cfg(target_os = "macos")]
     let pause_tailscale_dns = options.pause_tailscale_dns;
-    let Options { proxy_port, kill_switch, cancel, .. } = options;
+    let Options { proxy_port, stack, kill_switch, cancel, .. } = options;
     let cancelled = || cancel.load(Ordering::SeqCst);
     let started = Instant::now();
     let route_private = proxy_port.is_none() && duoray_core::routing::route_private_in_tun(routing);
@@ -287,6 +289,11 @@ pub fn connect(
         };
         if route_private {
             needed = needed.max(PROTOCOL_PRIVATE);
+        }
+        // Old helpers ignore unknown JSON fields. Never silently run System
+        // when the user requested a different stack.
+        if proxy_port.is_none() && stack != TunStack::System {
+            needed = needed.max(PROTOCOL_STACK);
         }
         if helper.protocol < needed {
             return Err(ConnectError::HelperOutdated(helper.version.clone()));
@@ -408,6 +415,7 @@ pub fn connect(
     let (socks, user, pass) = (rt.socks, rt.user.clone(), rt.pass.clone());
     let tunnel = TunnelInputs {
         proxy: proxy_port,
+        stack,
         kill_switch,
         run_dir: run_dir.to_path_buf(),
         server: server.clone(),
@@ -437,6 +445,7 @@ pub fn connect(
         }
         (None, Some(helper)) => helper
             .start(TunRequest {
+                stack,
                 socks: rt.socks,
                 user: rt.user,
                 pass: rt.pass,
@@ -598,8 +607,8 @@ impl Connection {
 
     /// Whether switching to another server or routing settings can hot-swap
     /// xray and update the TUN in place without tearing down the TUN interface.
-    pub fn can_switch(&self, routing: &RoutingSettings, proxy_port: Option<u16>, kill_switch: bool) -> bool {
-        if proxy_port.is_some() || self.tunnel.proxy.is_some() || kill_switch != self.tunnel.kill_switch {
+    pub fn can_switch(&self, routing: &RoutingSettings, proxy_port: Option<u16>, kill_switch: bool, stack: TunStack) -> bool {
+        if proxy_port.is_some() || self.tunnel.proxy.is_some() || kill_switch != self.tunnel.kill_switch || stack != self.tunnel.stack {
             return false;
         }
         let route_private = duoray_core::routing::route_private_in_tun(routing);

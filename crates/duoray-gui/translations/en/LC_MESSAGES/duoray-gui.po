@@ -1758,3 +1758,9 @@ msgstr "Could not switch Tailscale DNS. Turn off “Use Tailscale DNS” in Tail
 
 msgid "macOS использует DNS Tailscale. В настройках подключения включите «Временно отключать DNS Tailscale» и подключитесь заново."
 msgstr "macOS is using Tailscale DNS. Enable “Pause Tailscale DNS while connected” in connection settings and reconnect."
+
+msgid "Стек TUN"
+msgstr "TUN stack"
+
+msgid "Выбор применится при следующем подключении."
+msgstr "Takes effect the next time you connect."

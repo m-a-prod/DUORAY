@@ -102,6 +102,9 @@ pub struct Settings {
     /// Proxy mode instead of the TUN: xray listens on `proxy_port` without a
     /// password and the system proxy points at it.
     pub proxy_mode: bool,
+    /// TCP/IP engine for the next TUN session. Proxy mode ignores this field.
+    #[serde(deserialize_with = "load_tun_stack")]
+    pub tun_stack: crate::helper_proto::TunStack,
     /// Loopback port of that proxy (HTTP and SOCKS5 on one port).
     pub proxy_port: u16,
     /// Start at login, hidden in the tray.
@@ -113,6 +116,16 @@ pub struct Settings {
     pub kill_switch: bool,
     /// Local consent to pause Tailscale DNS while the macOS tunnel is active.
     pub pause_tailscale_dns: bool,
+}
+
+// Imported files and older test builds can name a stack unavailable here.
+// Only relax parsing in storage. Unknown modes on the helper wire are errors.
+fn load_tun_stack<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::helper_proto::TunStack, D::Error> {
+    use crate::helper_proto::TunStack;
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).ok()
+        .filter(|s| TunStack::AVAILABLE.contains(s))
+        .unwrap_or_default())
 }
 
 impl Default for Settings {
@@ -148,6 +161,7 @@ impl Default for Settings {
             close_to_tray: true,
             hide_buy: false,
             proxy_mode: false,
+            tun_stack: Default::default(),
             proxy_port: 10808,
             autostart: false,
             autoconnect: false,
@@ -586,6 +600,22 @@ mod tests {
         let (added, servers) = b.import(&text).unwrap();
         assert_eq!((added.len(), servers), (0, 0));
         assert!(b.import("{}").is_err());
+    }
+
+    #[test]
+    fn tun_stack_defaults_to_system_and_survives_restart() {
+        use crate::helper_proto::TunStack;
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.tun_stack, TunStack::System);
+        let retired: Settings = serde_json::from_str(r#"{"tun_stack":"unavailable","autostart":true}"#).unwrap();
+        assert_eq!(retired.tun_stack, TunStack::System);
+        assert!(retired.autostart);
+        for &stack in TunStack::AVAILABLE {
+            let settings = Settings { tun_stack: stack, ..Settings::default() };
+            let json = serde_json::to_string(&settings).unwrap();
+            let restored: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(restored.tun_stack, stack);
+        }
     }
 
     #[test]

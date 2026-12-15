@@ -77,6 +77,10 @@ jobs:
           path: DUOTUN
           ssh-key: ${{ secrets.DUOTUN_SSH_KEY }}
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: DUOTUN/netstack/go.sum
       - uses: taiki-e/install-action@v2
         with: { tool: cargo-zigbuild }
       - name: Tools
@@ -171,6 +175,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.arch }}-apple-darwin
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: DUOTUN/netstack/go.sum
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: DUORAY
