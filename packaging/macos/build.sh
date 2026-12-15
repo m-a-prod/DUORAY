@@ -82,9 +82,15 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad-hoc signature: unsigned arm64 binaries do not run at all on Apple
-# silicon. It is not a Developer ID, so Gatekeeper still asks once.
-codesign --force --deep --sign - "$APP"
+# Sign nested code first so that the sandboxed extension keeps its own
+# entitlements. Ad-hoc signatures still require first-launch approval.
+for item in duoray-helper xray geoip.dat geosite.dat; do
+    codesign --force --sign "${DUORAY_SIGN_IDENTITY:--}" "$APP/Contents/MacOS/$item"
+done
+case "$MACOS_MIN" in
+    10.*) codesign --force --sign "${DUORAY_SIGN_IDENTITY:--}" "$APP" ;;
+    *) packaging/macos/embed-widgets.sh "$APP" "$ARCH" ;;
+esac
 
 # The disk image: the app plus a link to /Applications to drag it onto.
 mkdir -p "$WORK/dmg"

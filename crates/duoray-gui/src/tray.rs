@@ -16,6 +16,8 @@ pub enum Action {
     Toggle,
     /// Connect to (or switch to) the server with this key.
     Server(String),
+    #[cfg(target_os = "macos")]
+    Panel(i32),
     Quit,
 }
 
@@ -29,6 +31,8 @@ pub struct State {
     pub toggle: String,
     /// Starred servers, one item each; the current one checked.
     pub servers: Vec<Server>,
+    #[cfg(target_os = "macos")]
+    pub panels: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,9 +266,32 @@ mod imp {
             let item = CheckMenuItem::new(server.label.replace('&', "&&"), true, server.current, None);
             add(&item, item.id().clone(), Action::Server(server.key.clone()))?;
         }
+        #[cfg(target_os = "macos")]
+        if let Some(mask) = state.panels {
+            use tray_icon::menu::Submenu;
+            let english = crate::i18n::english();
+            let panels = Submenu::new(if english { "Desktop widgets" } else { "Виджеты на рабочем столе" }, true);
+            // Same order as Desktop.layouts in the Swift bridge.
+            let labels = [
+                ("Кнопка", "Power"),
+                ("Подключение", "Connection"),
+                ("Подробно · средний", "Details · medium"),
+                ("Подробно · большой", "Details · large"),
+                ("Избранное · средний", "Favorites · medium"),
+                ("Избранное · большой", "Favorites · large"),
+            ];
+            for (index, (ru, en)) in labels.iter().enumerate() {
+                let item = CheckMenuItem::new(if english { *en } else { *ru }, true, mask & (1 << index) != 0, None);
+                panels.append(&item).ok()?;
+                items.push((item.id().clone(), Action::Panel(index as i32)));
+            }
+            menu.append(&PredefinedMenuItem::separator()).ok()?;
+            menu.append(&panels).ok()?;
+        }
         menu.append(&PredefinedMenuItem::separator()).ok()?;
         let quit = MenuItem::new(crate::i18n::tr("Выход"), true, None);
-        add(&quit, quit.id().clone(), Action::Quit)?;
+        menu.append(&quit).ok()?;
+        items.push((quit.id().clone(), Action::Quit));
         Some((menu, items))
     }
 

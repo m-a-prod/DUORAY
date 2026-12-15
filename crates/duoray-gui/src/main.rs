@@ -42,6 +42,8 @@ mod support_ui;
 #[cfg(not(target_os = "macos"))]
 mod sysproxy;
 mod update;
+#[cfg(target_os = "macos")]
+mod widgets;
 #[cfg(windows)]
 mod windows_helper;
 
@@ -426,6 +428,8 @@ fn main() -> anyhow::Result<()> {
     support_ui::install(&ui, &app);
     pinlock::install(&ui, &app);
     background(&ui, &app, &data_dir);
+    #[cfg(target_os = "macos")]
+    widgets::install(&ui, &app);
     {
         let mut st = app.lock().unwrap();
         let (store_moved, pings_moved) = follow_moved(&mut st, None);
@@ -1237,16 +1241,23 @@ fn main() -> anyhow::Result<()> {
         }
     });
 
-    // While connected: speed and traffic every second, window shown.
+    // Sample traffic while a window or a desktop panel shows the rate.
     let traffic_timer = slint::Timer::default();
     traffic_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), {
         let (ui_weak, app) = (ui.as_weak(), app.clone());
         move || {
             let Some(ui) = ui_weak.upgrade() else { return };
-            if !ui.window().is_visible() || ui.window().is_minimized() {
+            let shown = ui.window().is_visible() && !ui.window().is_minimized();
+            #[cfg(target_os = "macos")]
+            let shown = shown || widgets::wants_traffic();
+            if !shown {
                 return;
             }
             let mut st = app.lock().unwrap();
+            #[cfg(target_os = "macos")]
+            if pinlock::is_locked(&st) {
+                return;
+            }
             measure_traffic(&ui, &app, &mut st);
         }
     });
@@ -1535,7 +1546,10 @@ fn main() -> anyhow::Result<()> {
     #[cfg(unix)]
     signals::quit_on_termination();
     // Not ui.run(): with the tray, hiding the window does not end the app.
-    slint::run_event_loop_until_quit()?;
+    let result = slint::run_event_loop_until_quit();
+    #[cfg(target_os = "macos")]
+    widgets::close();
+    result?;
 
     // Quit: bring the network back before exiting.
     let conn = app.lock().unwrap().conn.take();
@@ -1597,13 +1611,18 @@ fn start_tray(ui: &AppWindow, app: &Shared) -> bool {
         let _ = ui_weak.upgrade_in_event_loop(move |ui| {
             // Locked: connecting or switching from the tray asks for the PIN
             // first. Quitting does not (the process can be ended anyway).
-            if !matches!(action, tray::Action::Show | tray::Action::Quit) && pinlock::is_locked(&app.lock().unwrap()) {
+            if matches!(action, tray::Action::Toggle | tray::Action::Server(_)) && pinlock::is_locked(&app.lock().unwrap()) {
                 return show_window(&ui);
             }
             match action {
                 tray::Action::Show => show_window(&ui),
                 tray::Action::Toggle => ui.invoke_toggle_connection(),
                 tray::Action::Server(key) => connect_to(&ui, &app, key),
+                #[cfg(target_os = "macos")]
+                tray::Action::Panel(index) => {
+                    widgets::toggle_panel(index);
+                    tray::update(tray_state(&ui, &app.lock().unwrap()));
+                }
                 tray::Action::Quit => {
                     let _ = slint::quit_event_loop();
                 }
@@ -1746,6 +1765,12 @@ fn is_wayland(ui: &AppWindow) -> bool {
         .unwrap_or(false)
 }
 
+fn find_server<'a>(st: &'a App, key: &str) -> Option<&'a Server> {
+    let (id, _) = key.split_once('\u{1f}')?;
+    let sub = st.store.subscriptions.iter().find(|s| s.id == id)?;
+    sub.servers.iter().find(|s| key_of(sub, s) == key)
+}
+
 fn tray_state(ui: &AppWindow, st: &App) -> tray::State {
     let toggle = match st.conn_state {
         ConnState::Connected { .. } | ConnState::Connecting { .. } | ConnState::Switching { .. } | ConnState::Blocked => {
@@ -1766,12 +1791,18 @@ fn tray_state(ui: &AppWindow, st: &App) -> tray::State {
         .favorites
         .iter()
         .filter_map(|key| {
-            let sub = st.store.subscriptions.iter().find(|s| key.starts_with(&format!("{}\u{1f}", s.id)))?;
-            let server = sub.servers.iter().find(|s| key_of(sub, s) == *key)?;
+            let server = find_server(st, key)?;
             Some(tray::Server { key: key.clone(), label: display_name(&server.name).1, current: current == Some(key.as_str()) })
         })
         .collect();
-    tray::State { connected: matches!(st.conn_state, ConnState::Connected { .. }), status: ui.get_conn_title().to_string(), toggle: toggle.into(), servers }
+    tray::State {
+        connected: matches!(st.conn_state, ConnState::Connected { .. }),
+        status: ui.get_conn_title().to_string(),
+        toggle: toggle.into(),
+        servers,
+        #[cfg(target_os = "macos")]
+        panels: widgets::visible(),
+    }
 }
 
 /// A server picked in the tray menu: selected, and connected to (or switched
@@ -2488,6 +2519,11 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
             // Browsing another subscription before wake is not a request to switch.
             let follow = recover_generation.is_none() || server_key(&ui, &st) != selection;
             drop(st);
+            // Connecting from a widget or the menu bar can require setup.
+            #[cfg(target_os = "macos")]
+            if ui.get_helper_dialog() {
+                show_window(&ui);
+            }
             if follow {
                 follow_selection(&ui, &app);
             }
@@ -2732,6 +2768,8 @@ fn render(ui: &AppWindow, st: &App) {
     ui.set_conn_state(state.into());
     ui.set_conn_title(title.into());
     ui.set_conn_detail(detail.into());
+    #[cfg(target_os = "macos")]
+    widgets::publish(ui, st);
     tray::update(tray_state(ui, st));
     let (live_text, live_level) = match (&st.conn_state, &st.live_ping) {
         (ConnState::Connected { .. }, Some(p)) => p.clone(),
@@ -3248,6 +3286,7 @@ const FONTS: &[&str] = &["Noto Sans", "DejaVu Sans", "Liberation Sans", "Ubuntu"
 /// Colors of a palette theme, as RGB: main area, sidebar and cards, text,
 /// borders, accent and the text on it, selected/secondary surfaces and the
 /// text on them, switch tracks.
+#[cfg_attr(target_os = "macos", derive(PartialEq, serde::Serialize))]
 struct Palette {
     light: bool,
     bg: u32,

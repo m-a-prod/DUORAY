@@ -1,0 +1,11 @@
+"Power" = "Кнопка";
+"Connection" = "Подключение";
+"Details" = "Подробно";
+"Favorites" = "Избранное";
+"Connect to the selected server or disconnect." = "Подключайтесь к выбранному серверу и отключайтесь.";
+"Check the server and connection time." = "Сервер, пинг и трафик в карточке подключения DUORAY.";
+"See the latest latency and session traffic." = "Длительность подключения, пинг и трафик за сеанс.";
+"Switch between your favorite servers." = "Переключайтесь между избранными серверами.";
+"Manage connection" = "Управление подключением";
+"Action" = "Действие";
+"Connected" = "Подключено";

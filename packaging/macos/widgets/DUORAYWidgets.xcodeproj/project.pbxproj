@@ -1,0 +1,110 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		010000000000000000000001 = {isa = PBXBuildFile; fileRef = 020000000000000000000001; };
+		010000000000000000000002 = {isa = PBXBuildFile; fileRef = 020000000000000000000002; };
+		010000000000000000000003 = {isa = PBXBuildFile; fileRef = 020000000000000000000003; };
+		010000000000000000000004 = {isa = PBXBuildFile; fileRef = 020000000000000000000004; };
+		010000000000000000000005 = {isa = PBXBuildFile; fileRef = 020000000000000000000005; };
+		020000000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared.swift; sourceTree = "<group>"; };
+		020000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = State.swift; sourceTree = "<group>"; };
+		020000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views.swift; sourceTree = "<group>"; };
+		020000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Widgets.swift; sourceTree = "<group>"; };
+		020000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Intents.swift; sourceTree = "<group>"; };
+		020000000000000000000006 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = DUORAYWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		030000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				020000000000000000000001,
+				020000000000000000000002,
+				020000000000000000000003,
+				020000000000000000000004,
+				020000000000000000000005,
+				030000000000000000000002,
+			);
+			sourceTree = "<group>";
+		};
+		030000000000000000000002 = {
+			isa = PBXGroup;
+			children = (020000000000000000000006,);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		040000000000000000000001 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				010000000000000000000001,
+				010000000000000000000002,
+				010000000000000000000003,
+				010000000000000000000004,
+				010000000000000000000005,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		050000000000000000000001 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 070000000000000000000002;
+			buildPhases = (040000000000000000000001,);
+			buildRules = ();
+			dependencies = ();
+			name = DUORAYWidgets;
+			productName = DUORAYWidgets;
+			productReference = 020000000000000000000006;
+			productType = "com.apple.product-type.app-extension";
+		};
+		060000000000000000000001 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		060000000000000000000002 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Widget.entitlements;
+				INFOPLIST_FILE = Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = space.dualizm.duoray.widgets;
+				PRODUCT_NAME = DUORAYWidgets;
+				SKIP_INSTALL = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		070000000000000000000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (060000000000000000000001,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		070000000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (060000000000000000000002,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		080000000000000000000001 = {
+			isa = PBXProject;
+			buildConfigurationList = 070000000000000000000001;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, ru,);
+			mainGroup = 030000000000000000000001;
+			productRefGroup = 030000000000000000000002;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (050000000000000000000001,);
+		};
+	};
+	rootObject = 080000000000000000000001;
+}
