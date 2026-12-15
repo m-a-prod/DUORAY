@@ -1206,6 +1206,7 @@ component SettingsPage inherits Rectangle {
     in-out property <bool> autostart;
     in-out property <bool> autoconnect;
     in-out property <bool> kill-switch;
+    in-out property <bool> pause-tailscale-dns;
     in-out property <string> proxy-port: "10808";
     in property <bool> tray-available;
     in property <string> duoray-version;
@@ -1429,6 +1430,13 @@ component SettingsPage inherits Rectangle {
                         toggled => {
                             root.changed();
                         }
+                    }
+                    if Platform.os == OperatingSystemType.macos && !root.proxy-mode: Divider { }
+                    if Platform.os == OperatingSystemType.macos && !root.proxy-mode: ToggleRow {
+                        title: @tr("Временно отключать DNS Tailscale");
+                        description: @tr("При конфликте DUORAY отключит DNS Tailscale на время работы туннеля и вернёт настройку после отключения. В это время имена MagicDNS могут не работать.");
+                        checked <=> root.pause-tailscale-dns;
+                        toggled => { root.changed(); }
                     }
                     if root.proxy-mode: HorizontalLayout {
                         spacing: 12px;
@@ -3449,6 +3457,7 @@ export component AppWindow inherits Window {
     in-out property <bool> autostart <=> settings-page.autostart;
     in-out property <bool> autoconnect <=> settings-page.autoconnect;
     in-out property <bool> kill-switch <=> settings-page.kill-switch;
+    in-out property <bool> pause-tailscale-dns <=> settings-page.pause-tailscale-dns;
     in-out property <string> proxy-port <=> settings-page.proxy-port;
     in property <bool> tray-available <=> settings-page.tray-available;
     in-out property <string> text-scale-choice <=> settings-page.text-scale-choice;
@@ -3564,6 +3573,8 @@ export component AppWindow inherits Window {
     in property <string> conn-ping-text;
     in property <int> conn-ping-level;
 
+    in-out property <bool> tailscale-dialog;
+    callback allow-tailscale-dns-pause();
     in-out property <bool> helper-dialog;
     in property <string> helper-dialog-text;
     in property <bool> helper-busy;
@@ -3771,7 +3782,7 @@ export component AppWindow inherits Window {
     forward-focus: shortcuts;
     shortcuts := FocusScope {
         key-pressed(e) => {
-            if root.adding || root.consent-open || root.report-open || root.editor-open || root.helper-dialog || root.ident-open || root.qr-open {
+            if root.adding || root.consent-open || root.report-open || root.editor-open || root.helper-dialog || root.tailscale-dialog || root.ident-open || root.qr-open {
                 return reject;
             }
             if e.text == Key.Return && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
@@ -5142,8 +5153,8 @@ export component AppWindow inherits Window {
         }
     
     }
-    // ── Helper install dialog ──────────────────────────────────
-    if root.helper-dialog: Rectangle {
+    // ── Connection setup ──────────────────────────────────────
+    if root.helper-dialog || root.tailscale-dialog: Rectangle {
         // Animated 0 → 1 on open: backdrop fades, card settles from 96 %.
         property <float> shown: 0;
         init => {
@@ -5166,17 +5177,19 @@ export component AppWindow inherits Window {
                 padding: 22px;
                 spacing: 12px;
                 Text {
-                    text: @tr("Нужен помощник");
+                    text: root.tailscale-dialog ? @tr("Конфликт DNS Tailscale") : @tr("Нужен помощник");
                     font-size: Theme.fs-heading;
                     font-weight: 800;
                 }
                 Text {
-                    text: root.helper-dialog-text;
+                    text: root.tailscale-dialog
+                        ? @tr("macOS отправляет DNS-запросы через Tailscale, а DUORAY блокирует их вне туннеля. Сайты могут не открываться. Разрешить DUORAY при каждом таком подключении временно отключать DNS Tailscale? Имена MagicDNS могут стать недоступны до отключения VPN. Разрешение можно отозвать в настройках подключения.")
+                        : root.helper-dialog-text;
                     font-size: Theme.fs-small;
                     color: Theme.muted;
                     wrap: word-wrap;
                 }
-                if root.helper-error != "": Text {
+                if !root.tailscale-dialog && root.helper-error != "": Text {
                     text: root.helper-error;
                     color: Theme.danger;
                     font-size: Theme.fs-small;
@@ -5198,14 +5211,20 @@ export component AppWindow inherits Window {
                         enabled: !root.helper-busy;
                         clicked => {
                             root.helper-dialog = false;
+                            root.tailscale-dialog = false;
                         }
                     }
                     Button {
-                        text: @tr("Установить");
+                        text: root.tailscale-dialog ? @tr("Разрешить и подключиться") : @tr("Установить");
                         primary: true;
                         enabled: !root.helper-busy;
                         clicked => {
-                            root.install-helper();
+                            if root.tailscale-dialog {
+                                root.tailscale-dialog = false;
+                                root.allow-tailscale-dns-pause();
+                            } else {
+                                root.install-helper();
+                            }
                         }
                     }
                 }

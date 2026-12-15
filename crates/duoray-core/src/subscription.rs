@@ -490,8 +490,8 @@ mod tests {
         use std::net::TcpListener;
         // Answers every request with `body`, or (frozen) sends the headers and
         // the first bytes, then stalls the way DPI does.
-        fn server(ip: [u8; 4], body: &'static str, frozen: bool) -> std::net::SocketAddr {
-            let listener = TcpListener::bind((std::net::Ipv4Addr::from(ip), 0)).unwrap();
+        fn server(ip: std::net::IpAddr, body: &'static str, frozen: bool) -> std::net::SocketAddr {
+            let listener = TcpListener::bind((ip, 0)).unwrap();
             let addr = listener.local_addr().unwrap();
             std::thread::spawn(move || {
                 for mut stream in listener.incoming().flatten() {
@@ -507,12 +507,18 @@ mod tests {
             });
             addr
         }
-        let frozen = server([127, 0, 0, 2], "", true);
+        // macOS only binds configured loopback addresses. Keep the good
+        // and frozen IPs distinct so the cached-IP retry is still tested.
+        #[cfg(target_os = "macos")]
+        let slow_ip = std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+        #[cfg(not(target_os = "macos"))]
+        let slow_ip = std::net::IpAddr::from([127, 0, 0, 2]);
+        let frozen = server(slow_ip, "", true);
         let refused = {
-            let l = TcpListener::bind("127.0.0.3:0").unwrap();
+            let l = TcpListener::bind((slow_ip, 0)).unwrap();
             l.local_addr().unwrap()
         };
-        let good = server([127, 0, 0, 1], LINKS, false);
+        let good = server([127, 0, 0, 1].into(), LINKS, false);
         let quick = AttemptTimeouts {
             connect: Duration::from_secs(1),
             response: Duration::from_secs(1),

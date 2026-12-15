@@ -1737,3 +1737,24 @@ msgstr "Sites and addresses that always go direct. Separated by commas or spaces
 
 msgid "Некорректная подсеть CIDR: {entry}"
 msgstr "Invalid CIDR subnet: {entry}"
+
+msgid "Временно отключать DNS Tailscale"
+msgstr "Pause Tailscale DNS while connected"
+
+msgid "При конфликте DUORAY отключит DNS Tailscale на время работы туннеля и вернёт настройку после отключения. В это время имена MagicDNS могут не работать."
+msgstr "If DNS settings conflict, DUORAY pauses Tailscale DNS until you disconnect. MagicDNS names may be unavailable in the meantime."
+
+msgid "Конфликт DNS Tailscale"
+msgstr "Tailscale DNS conflict"
+
+msgid "macOS отправляет DNS-запросы через Tailscale, а DUORAY блокирует их вне туннеля. Сайты могут не открываться. Разрешить DUORAY при каждом таком подключении временно отключать DNS Tailscale? Имена MagicDNS могут стать недоступны до отключения VPN. Разрешение можно отозвать в настройках подключения."
+msgstr "macOS sends DNS requests through Tailscale. DUORAY blocks them outside its tunnel, so websites may fail to load. Allow DUORAY to pause Tailscale DNS whenever this happens? MagicDNS names may be unavailable until you disconnect. You can revoke permission in connection settings."
+
+msgid "Разрешить и подключиться"
+msgstr "Allow and connect"
+
+msgid "Не удалось переключить DNS Tailscale. Отключите «Use Tailscale DNS» в настройках Tailscale и подключитесь снова."
+msgstr "Could not switch Tailscale DNS. Turn off “Use Tailscale DNS” in Tailscale settings and reconnect."
+
+msgid "macOS использует DNS Tailscale. В настройках подключения включите «Временно отключать DNS Tailscale» и подключитесь заново."
+msgstr "macOS is using Tailscale DNS. Enable “Pause Tailscale DNS while connected” in connection settings and reconnect."

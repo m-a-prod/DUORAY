@@ -363,6 +363,8 @@ mod tests {
                         Err(e) => panic!("SOCKS accept failed: {e}"),
                     }
                 };
+                // macOS inherits O_NONBLOCK from the listening socket.
+                stream.set_nonblocking(false).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                 let mut greeting = [0; 2];
                 stream.read_exact(&mut greeting).unwrap();

@@ -111,6 +111,8 @@ pub struct Settings {
     /// If xray dies while connected: keep the tunnel (traffic stops instead
     /// of going around the VPN) and start xray again.
     pub kill_switch: bool,
+    /// Local consent to pause Tailscale DNS while the macOS tunnel is active.
+    pub pause_tailscale_dns: bool,
 }
 
 impl Default for Settings {
@@ -150,6 +152,7 @@ impl Default for Settings {
             autostart: false,
             autoconnect: false,
             kill_switch: false,
+            pause_tailscale_dns: false,
         }
     }
 }
@@ -450,6 +453,7 @@ impl Store {
         settings.install_id.clear();
         settings.telemetry = None;
         settings.pin_lock = None;
+        settings.pause_tailscale_dns = false;
         let subscriptions: Vec<Subscription> = self
             .subscriptions
             .iter()
@@ -481,6 +485,7 @@ impl Store {
         self.settings.telemetry = mine.telemetry;
         self.settings.autostart = mine.autostart;
         self.settings.pin_lock = mine.pin_lock;
+        self.settings.pause_tailscale_dns = mine.pause_tailscale_dns;
         let (mut added, mut servers) = (Vec::new(), 0);
         for sub in export.subscriptions {
             if sub.is_manual() {
@@ -551,6 +556,8 @@ mod tests {
         a.settings.install_id = "aaaa".into();
         a.settings.telemetry = Some(true);
         a.settings.kill_switch = true;
+        a.settings.pause_tailscale_dns = true;
+        assert_eq!(a.export()["settings"]["pause_tailscale_dns"], false);
         a.settings.favorites = vec!["x".into()];
         a.settings.no_failover = vec!["y".into()];
         let id = a.add("https://panel.example/sub/1", "VPN").unwrap();
@@ -564,11 +571,13 @@ mod tests {
         let mut b = Store::default();
         b.settings.install_id = "bbbb".into();
         b.settings.telemetry = Some(false);
+        b.settings.pause_tailscale_dns = true;
         b.add("https://panel.example/sub/2", "Other").unwrap();
         let (added, servers) = b.import(&text).unwrap();
         assert_eq!(added, vec![id.clone()]);
         assert_eq!(servers, 1);
         assert!(b.settings.kill_switch);
+        assert!(b.settings.pause_tailscale_dns);
         assert_eq!(b.settings.favorites, vec!["x".to_string()]);
         assert_eq!(b.settings.no_failover, vec!["y".to_string()]);
         assert_eq!((b.settings.install_id.as_str(), b.settings.telemetry), ("bbbb", Some(false)));

@@ -32,6 +32,8 @@ pub struct Input {
     pub server: Option<(String, u16, bool)>,
     /// xray's SOCKS inbound (address, user, password) while connected.
     pub vpn: Option<(SocketAddr, String, String)>,
+    #[cfg(target_os = "macos")]
+    pub tun_mode: bool,
     pub ping_url: String,
 }
 
@@ -48,11 +50,20 @@ pub fn run(input: Input, report: impl Fn(usize, Level, String)) {
         None => report(0, Level::Fail, tr("нет маршрута по умолчанию: компьютер не подключён к сети").into()),
     }
 
-    // 1 DNS
-    let start = Instant::now();
-    match ("www.google.com", 443).to_socket_addrs() {
-        Ok(_) => report(1, Level::Ok, trf!("имена находятся, {p0} мс", p0 = ms(start))),
-        Err(e) => report(1, Level::Fail, trf!("имена не находятся: {e}", e = e)),
+    // A cached DNS answer can hide a resolver outside the TUN.
+    #[cfg(target_os = "macos")]
+    let conflict = input.tun_mode && crate::tailscale::conflict().unwrap_or(false);
+    #[cfg(not(target_os = "macos"))]
+    let conflict = false;
+    if conflict {
+        let level = if input.vpn.is_some() { Level::Fail } else { Level::Warn };
+        report(1, level, tr("macOS использует DNS Tailscale. В настройках подключения включите «Временно отключать DNS Tailscale» и подключитесь заново.").into());
+    } else {
+        let start = Instant::now();
+        match ("www.google.com", 443).to_socket_addrs() {
+            Ok(_) => report(1, Level::Ok, trf!("имена находятся, {p0} мс", p0 = ms(start))),
+            Err(e) => report(1, Level::Fail, trf!("имена не находятся: {e}", e = e)),
+        }
     }
 
     // 2 Интернет, 3 Часы (by the answer's Date)

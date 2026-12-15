@@ -35,6 +35,8 @@ mod routing_ui;
 mod server_edit;
 #[cfg(unix)]
 mod signals;
+#[cfg(target_os = "macos")]
+mod tailscale;
 mod tray;
 mod support_ui;
 #[cfg(not(target_os = "macos"))]
@@ -357,6 +359,8 @@ fn main() -> anyhow::Result<()> {
     // Died in proxy mode last time: the system proxy points at a dead port.
     #[cfg(not(target_os = "macos"))]
     sysproxy::recover(&data_dir.join("run"));
+    #[cfg(target_os = "macos")]
+    tailscale::recover(&data_dir.join("run"));
     let (store, status) = match Store::load(&path) {
         Ok(s) => (s, String::new()),
         Err(e) => (Store::default(), trf!("Не удалось прочитать данные: {e}", e = format!("{e:#}"))),
@@ -565,6 +569,23 @@ fn main() -> anyhow::Result<()> {
             if active {
                 toggle_connection(&ui, &app);
             }
+        }
+    });
+
+    #[cfg(target_os = "macos")]
+    ui.on_allow_tailscale_dns_pause({
+        let (ui_weak, app) = (ui.as_weak(), app.clone());
+        move || {
+            let ui = ui_weak.unwrap();
+            let mut st = app.lock().unwrap();
+            if !matches!(st.conn_state, ConnState::Idle) || st.store.settings.proxy_mode {
+                return;
+            }
+            st.store.settings.pause_tailscale_dns = true;
+            ui.set_pause_tailscale_dns(true);
+            save(&mut st);
+            drop(st);
+            start_connect(&ui, &app);
         }
     });
 
@@ -782,6 +803,8 @@ fn main() -> anyhow::Result<()> {
                     subscription: current(&ui, &st).filter(|s| !s.is_manual()).map(|s| s.url.clone()),
                     server,
                     vpn,
+                    #[cfg(target_os = "macos")]
+                    tun_mode: !st.store.settings.proxy_mode,
                     ping_url: st.store.settings.ping.url.clone(),
                 }
             };
@@ -913,6 +936,7 @@ fn main() -> anyhow::Result<()> {
             ui.set_autostart(st.store.settings.autostart);
             ui.set_autoconnect(st.store.settings.autoconnect);
             ui.set_kill_switch(st.store.settings.kill_switch);
+            ui.set_pause_tailscale_dns(st.store.settings.pause_tailscale_dns);
             ui.set_proxy_mode(st.store.settings.proxy_mode);
             ui.set_proxy_port(st.store.settings.proxy_port.to_string().into());
             ui.set_duoray_version(format!("{} ({})", env!("CARGO_PKG_VERSION"), update::BUILD).into());
@@ -2227,6 +2251,9 @@ fn autoconnect(ui: &AppWindow, app: &Shared, attempt: u32) {
 }
 
 fn autoconnect_now(ui: &AppWindow, app: &Shared, attempt: u32) {
+    if ui.get_tailscale_dialog() {
+        return;
+    }
     let ready = {
         let st = app.lock().unwrap();
         matches!(st.conn_state, ConnState::Idle | ConnState::Failed(_)) && selected_server(ui, &st).is_some()
@@ -2339,6 +2366,8 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
     let routing = st.store.settings.routing.clone();
     let proxy_port = st.store.settings.proxy_mode.then_some(st.store.settings.proxy_port);
     let kill_switch = st.store.settings.kill_switch;
+    #[cfg(target_os = "macos")]
+    let pause_tailscale_dns = st.store.settings.pause_tailscale_dns;
     render(ui, &st);
     drop(st);
     let geo = routing_ui::geo_dir(app);
@@ -2370,7 +2399,11 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
             &run_dir,
             &routing,
             &geo,
-            connection::Options { proxy_port, kill_switch, cancel },
+            connection::Options {
+                proxy_port, kill_switch, cancel,
+                #[cfg(target_os = "macos")]
+                pause_tailscale_dns,
+            },
             on_failure,
             on_uplink_change,
         );
@@ -2410,6 +2443,12 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
                 }
                 Ok(conn) => {
                     std::thread::spawn(move || conn.disconnect());
+                }
+                #[cfg(target_os = "macos")]
+                Err(ConnectError::TailscaleDns) => {
+                    diag::log("macOS uses Tailscale as default DNS resolver");
+                    st.conn_state = ConnState::Idle;
+                    ui.set_tailscale_dialog(true);
                 }
                 Err(ConnectError::HelperMissing) => {
                     diag::log("helper missing");
@@ -3152,6 +3191,7 @@ fn save_settings_from_ui(ui: &AppWindow, app: &Shared) {
     st.store.settings.close_to_tray = ui.get_close_to_tray();
     st.store.settings.autoconnect = ui.get_autoconnect();
     st.store.settings.kill_switch = ui.get_kill_switch();
+    st.store.settings.pause_tailscale_dns = ui.get_pause_tailscale_dns();
     if ui.get_autostart() != st.store.settings.autostart {
         st.store.settings.autostart = ui.get_autostart();
         if let Err(e) = autostart::set(st.store.settings.autostart) {

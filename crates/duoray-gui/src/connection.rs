@@ -25,6 +25,8 @@ use duoray_core::server::Server;
 use crate::helper::{HelperSession, OpenError};
 
 pub enum ConnectError {
+    #[cfg(target_os = "macos")]
+    TailscaleDns,
     HelperMissing,
     HelperOutdated(String),
     Other(anyhow::Error),
@@ -51,6 +53,8 @@ impl From<serde_json::Error> for ConnectError {
 pub struct Connection {
     /// None in proxy mode on Windows and Linux (no root needed there).
     helper: Option<Arc<Mutex<HelperSession>>>,
+    #[cfg(target_os = "macos")]
+    tailscale_dns: Option<crate::tailscale::Guard>,
     /// Proxy mode: puts the system proxy back when dropped.
     #[cfg(not(target_os = "macos"))]
     sysproxy: Option<crate::sysproxy::Guard>,
@@ -112,6 +116,8 @@ pub struct Options {
     pub proxy_port: Option<u16>,
     /// Keep the tunnel and restart xray if it dies (see [`connect`]).
     pub kill_switch: bool,
+    #[cfg(target_os = "macos")]
+    pub pause_tailscale_dns: bool,
     /// Set by "Отменить": the attempt stops at its next step and undoes
     /// what it already started.
     pub cancel: Arc<AtomicBool>,
@@ -254,7 +260,9 @@ pub fn connect(
     on_failure: impl Fn(String, bool) + Send + Sync + Clone + 'static,
     on_uplink_change: impl Fn() + Send + 'static,
 ) -> Result<Connection, ConnectError> {
-    let Options { proxy_port, kill_switch, cancel } = options;
+    #[cfg(target_os = "macos")]
+    let pause_tailscale_dns = options.pause_tailscale_dns;
+    let Options { proxy_port, kill_switch, cancel, .. } = options;
     let cancelled = || cancel.load(Ordering::SeqCst);
     let started = Instant::now();
     let route_private = proxy_port.is_none() && duoray_core::routing::route_private_in_tun(routing);
@@ -358,6 +366,24 @@ pub fn connect(
     let config_path = run_dir.join("xray.json");
     write_private(&config_path, &serde_json::to_vec_pretty(&rt.config)?)?;
     let log_path = run_dir.join("xray.log");
+    // After configuration and under ATTEMPT, before starting xray or
+    // changing routes. The guard follows the TUN across server switches.
+    #[cfg(target_os = "macos")]
+    let tailscale_dns = if proxy_port.is_none() && crate::tailscale::conflict().unwrap_or(false) {
+        if !pause_tailscale_dns {
+            return Err(ConnectError::TailscaleDns);
+        }
+        let guard = crate::tailscale::pause(run_dir).map_err(|e| {
+            crate::diag::log(format!("Tailscale DNS: {e}"));
+            anyhow::anyhow!(crate::tailscale::manual_fix())
+        })?;
+        if cancelled() {
+            return Err(cancelled_error());
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let mut child = spawn_xray(&config_path, &log_path, assets.as_deref())?;
     let pid_file = run_dir.join("xray.pid");
     let _ = std::fs::write(&pid_file, child.id().to_string());
@@ -546,6 +572,8 @@ pub fn connect(
     Ok(Connection {
         timings,
         helper,
+        #[cfg(target_os = "macos")]
+        tailscale_dns,
         #[cfg(not(target_os = "macos"))]
         sysproxy,
         xray,
@@ -783,10 +811,15 @@ impl Connection {
     /// The network first (TUN down or the system proxy back), then xray.
     pub fn disconnect(self) {
         self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
+        // A retry must not inspect DNS while a previous guard is restoring it.
+        #[cfg(target_os = "macos")]
+        let _attempt = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(helper) = &self.helper {
             let _ = helper.lock().unwrap().stop();
         }
         drop(self.helper);
+        #[cfg(target_os = "macos")]
+        drop(self.tailscale_dns);
         #[cfg(not(target_os = "macos"))]
         drop(self.sysproxy);
         let mut x = self.xray.lock().unwrap();
