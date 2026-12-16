@@ -4291,11 +4291,12 @@ export component AppWindow inherits Window {
     preferred-height: 700px;
     min-width: 780px;
     min-height: 500px;
-    // Keep the Mac title bar inside the window and the logo below its buttons.
+    // Only the windowed Mac frame needs room for the traffic lights.
     in property <bool> mac-frame;
-    out property <length> mac-title-height: 50px;
+    out property <length> mac-title-height: root.mac-frame && !root.full-screen ? 50px : 0px;
     out property <length> mac-sidebar-width: sidebar.width;
     callback mac-layout-changed();
+    changed mac-title-height => { if root.mac-frame { root.mac-layout-changed(); } }
     changed mac-sidebar-width => { if root.mac-frame { root.mac-layout-changed(); } }
     background: Theme.glassy ? Theme.bg.with-alpha(Theme.glass) : Theme.bg;
     default-font-size: Theme.fs-body;
@@ -4802,7 +4803,7 @@ export component AppWindow inherits Window {
                 property <bool> compact: self.height < 600px;
                 property <length> inset: 18px;
                 property <length> edge: compact ? 8px : inset;
-                property <length> header-top: root.mac-frame ? root.mac-title-height : edge;
+                property <length> header-top: max(edge, root.mac-title-height);
                 property <length> gap: compact ? 6px : 14px;
                 property <length> row-padding: compact ? 6px : 12px;
                 property <length> action-inset: 8px;

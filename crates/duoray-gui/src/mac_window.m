@@ -48,6 +48,9 @@ void duoray_style_window(void *rawView, double width, double title) {
         toolbar.dragArea.autoresizingMask = NSViewWidthSizable | (view.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
         [view addSubview:toolbar.dragArea];
     }
+    // AppKit draws even an empty unified toolbar over full-screen content.
+    // Hide it together with the drag area until the traffic lights return.
+    toolbar.visible = title > 0;
     const CGFloat height = NSHeight(view.bounds);
     toolbar.dragArea.sidebarWidth = width;
     toolbar.dragArea.frame = NSMakeRect(0, view.isFlipped ? 0 : height - title, NSWidth(view.bounds), title);
