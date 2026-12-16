@@ -17,7 +17,7 @@ body:
     attributes:
       label: Версия DUORAY
       description: Настройки → О DUORAY
-      placeholder: "0.5.3"
+      placeholder: "0.5.4"
     validations:
       required: true
   - type: dropdown
