@@ -211,15 +211,20 @@ where
     // Why the TUN went down on its own; reported once on the next Status.
     let mut died: Option<String> = None;
 
-    loop {
+    // Keep the busy guard until teardown finishes, even when a client dies
+    // during a request or before it reads the response.
+    let outcome = loop {
         let event = tokio::select! {
-            line = lines.next_line() => Event::Line(line?),
+            line = lines.next_line() => match line {
+                Ok(line) => Event::Line(line),
+                Err(e) => break Err(e.into()),
+            },
             result = session_ended(&mut session) => Event::TunExited(result),
             _ = shutdown.changed() => Event::Shutdown,
         };
         let line = match event {
             Event::Line(line) => line,
-            Event::Shutdown => break,
+            Event::Shutdown => break Ok(()),
             Event::TunExited(result) => {
                 session = None;
                 died = Some(match result {
@@ -231,11 +236,13 @@ where
                 continue;
             }
         };
-        let Some(line) = line else { break };
+        let Some(line) = line else { break Ok(()) };
         let req: Request = match serde_json::from_str(&line) {
             Ok(r) => r,
             Err(e) => {
-                send(&mut w, &Response::Error { message: format!("bad request: {e}") }).await?;
+                if let Err(e) = send(&mut w, &Response::Error { message: format!("bad request: {e}") }).await {
+                    break Err(e);
+                }
                 continue;
             }
         };
@@ -284,8 +291,10 @@ where
                 Response::Stopped
             }
         };
-        send(&mut w, &resp).await?;
-    }
+        if let Err(e) = send(&mut w, &resp).await {
+            break Err(e);
+        }
+    };
 
     // Client went away or the service is stopping: never leave the TUN behind.
     if let Some((s, _guard)) = session.take() {
@@ -296,7 +305,7 @@ where
         info!("client gone, restoring the system proxy");
         unset_system_proxy().await;
     }
-    Ok(())
+    outcome
 }
 
 /// Proxy mode on macOS: system proxy to `127.0.0.1:port` (only loopback).

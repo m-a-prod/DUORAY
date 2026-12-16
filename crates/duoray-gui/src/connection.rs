@@ -131,6 +131,14 @@ pub struct Options {
 /// the helper ("another DUORAY session is active").
 static ATTEMPT: Mutex<()> = Mutex::new(());
 
+/// On quit a cancelled attempt may still be pausing DNS, or a switch may
+/// own the guard in a callback that the event loop will never run.
+#[cfg(target_os = "macos")]
+pub fn finish_dns(run_dir: &Path) {
+    let _attempt = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+    crate::tailscale::recover(run_dir);
+}
+
 /// When the last connection was taken down (see [`settle`]).
 static LAST_TEARDOWN: Mutex<Option<Instant>> = Mutex::new(None);
 

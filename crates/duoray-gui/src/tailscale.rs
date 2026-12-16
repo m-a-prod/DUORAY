@@ -46,15 +46,18 @@ fn uses_tailscale(dns: &str) -> bool {
 }
 
 pub fn conflict() -> Result<bool> {
-    let output = Command::new("/usr/sbin/scutil").arg("--dns").output()?;
-    ensure!(output.status.success(), "scutil --dns");
-    Ok(uses_tailscale(&String::from_utf8_lossy(&output.stdout)))
+    let output = run("/usr/sbin/scutil", &["--dns"])?;
+    Ok(uses_tailscale(&String::from_utf8_lossy(&output)))
 }
 
-// A stalled Network Extension must not hang connect, disconnect or exit.
 fn cli(args: &[&str]) -> Result<Vec<u8>> {
+    run(CLI, args)
+}
+
+// Neither a stalled Network Extension nor configd should hang the app.
+fn run(program: &str, args: &[&str]) -> Result<Vec<u8>> {
     use std::io::Read;
-    let mut child = Command::new(CLI)
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -70,13 +73,13 @@ fn cli(args: &[&str]) -> Result<Vec<u8>> {
         if let Some(status) = child.try_wait()?
             && reader.is_finished()
         {
-            ensure!(status.success(), "Tailscale CLI {status}");
+            ensure!(status.success(), "{program} {status}");
             return Ok(reader.join().unwrap()?);
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            anyhow::bail!("Tailscale CLI timeout");
+            anyhow::bail!("{program} timeout");
         }
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -130,7 +133,10 @@ impl Drop for Guard {
 fn restore(path: &Path, client: &dyn DnsClient) -> Result<()> {
     let node = std::fs::read_to_string(path)?;
     ensure!(node == client.node()?, "Tailscale profile changed");
-    if !client.enabled()? {
+    let enabled = client.enabled()?;
+    // The preference query runs in another process and can take seconds.
+    ensure!(node == client.node()?, "Tailscale profile changed");
+    if !enabled {
         client.set(true)?;
     }
     std::fs::remove_file(path)?;
@@ -161,6 +167,7 @@ pub fn pause(run_dir: &Path) -> Result<Guard> {
 fn pause_with(path: PathBuf, client: Box<dyn DnsClient>) -> Result<Guard> {
     let node = client.node()?;
     ensure!(client.enabled()?, "Tailscale DNS already disabled");
+    ensure!(node == client.node()?, "Tailscale profile changed");
     ensure!(
         !path.exists() || std::fs::read_to_string(&path)? == node,
         "pending DNS restore for another profile"
@@ -203,6 +210,7 @@ mod tests {
         node: &'static str,
         enabled: bool,
         fail_pause: bool,
+        switch_on_read: bool,
         writes: Vec<bool>,
     }
 
@@ -212,6 +220,7 @@ mod tests {
                 node: "a",
                 enabled: true,
                 fail_pause: false,
+                switch_on_read: false,
                 writes: vec![],
             })))
         }
@@ -222,7 +231,11 @@ mod tests {
             Ok(self.0.lock().unwrap().node.to_owned())
         }
         fn enabled(&self) -> Result<bool> {
-            Ok(self.0.lock().unwrap().enabled)
+            let mut s = self.0.lock().unwrap();
+            if s.switch_on_read {
+                s.node = "b";
+            }
+            Ok(s.enabled)
         }
         fn set(&self, enabled: bool) -> Result<()> {
             let mut s = self.0.lock().unwrap();
@@ -235,6 +248,28 @@ mod tests {
 
     fn marker() -> PathBuf {
         std::env::temp_dir().join(format!("duoray-test-{:016x}.restore", fastrand::u64(..)))
+    }
+
+    #[test]
+    fn profile_change_during_preference_read_prevents_writes() {
+        let client = Mock::new();
+        let path = marker();
+        client.0.lock().unwrap().switch_on_read = true;
+        assert!(pause_with(path.clone(), Box::new(client.clone())).is_err());
+        assert!(!path.exists());
+        assert!(client.0.lock().unwrap().writes.is_empty());
+
+        {
+            let mut s = client.0.lock().unwrap();
+            s.node = "a";
+            s.switch_on_read = false;
+        }
+        let guard = pause_with(path.clone(), Box::new(client.clone())).unwrap();
+        client.0.lock().unwrap().switch_on_read = true;
+        drop(guard);
+        assert_eq!(client.0.lock().unwrap().writes, [false]);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

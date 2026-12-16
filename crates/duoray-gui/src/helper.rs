@@ -35,9 +35,9 @@ impl HelperSession {
         let conn = connect().map_err(|_| OpenError::Missing)?;
         let mut s = Self { conn: BufReader::new(conn), version: String::new(), protocol: 0 };
         match s.call(&Request::Hello) {
-            // Linux helpers before 0.2.0 lack the fixes that make the tunnel work there
-            // (rp_filter, host firewall, DNS redirect): same protocol, but replace them.
-            Ok(Response::Hello { version, .. }) if cfg!(target_os = "linux") && older(&version, "0.2.0") => {
+            // Earlier Unix helpers may remove existing routes on teardown,
+            // even with the default System stack and a compatible protocol.
+            Ok(Response::Hello { version, .. }) if cfg!(unix) && older(&version, "0.5.4") => {
                 Err(OpenError::Outdated(version))
             }
             Ok(Response::Hello { protocol, version }) if (MIN_PROTOCOL..=PROTOCOL).contains(&protocol) => {

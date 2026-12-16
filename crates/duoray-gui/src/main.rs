@@ -40,7 +40,8 @@ mod routing_ui;
 mod server_edit;
 #[cfg(unix)]
 mod signals;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod tailscale;
 mod tray;
 mod support_ui;
@@ -986,9 +987,20 @@ fn main() -> anyhow::Result<()> {
     ui.on_settings_changed({
         let (ui_weak, app, timer) = (ui.as_weak(), app.clone(), settings_debounce.clone());
         move || {
-            // A test can start from Settings before the delayed disk write.
+            // A connection or speed test can start before the delayed disk write.
             if let Some(ui) = ui_weak.upgrade() {
-                read_speed_settings(&ui, &mut app.lock().unwrap().store.settings);
+                let mut st = app.lock().unwrap();
+                let settings = &mut st.store.settings;
+                read_speed_settings(&ui, settings);
+                let previous = (settings.tun_stack, settings.pause_tailscale_dns);
+                settings.pause_tailscale_dns = ui.get_pause_tailscale_dns();
+                if let Some(stack) = TunStack::AVAILABLE.get(ui.get_tun_stack_index() as usize) {
+                    settings.tun_stack = *stack;
+                }
+                // Persist consent changes even if the user quits immediately.
+                if (settings.tun_stack, settings.pause_tailscale_dns) != previous {
+                    save(&mut st);
+                }
             }
             let (ui_weak, app) = (ui_weak.clone(), app.clone());
             timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(500), move || {
@@ -1577,13 +1589,18 @@ fn main() -> anyhow::Result<()> {
     let result = slint::run_event_loop_until_quit();
     #[cfg(target_os = "macos")]
     widgets::close();
-    result?;
-
-    // Quit: bring the network back before exiting.
-    let conn = app.lock().unwrap().conn.take();
+    // Also clean up when the event loop failed or a worker owns the connection.
+    let conn = {
+        let mut st = app.lock().unwrap();
+        st.conn_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        st.conn.take()
+    };
     if let Some(conn) = conn {
         conn.disconnect();
     }
+    #[cfg(target_os = "macos")]
+    connection::finish_dns(&data_dir.join("run"));
+    result?;
     Ok(())
 }
 
@@ -2552,7 +2569,7 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
             drop(st);
             // Connecting from a widget or the menu bar can require setup.
             #[cfg(target_os = "macos")]
-            if ui.get_helper_dialog() {
+            if ui.get_helper_dialog() || ui.get_tailscale_dialog() {
                 show_window(&ui);
             }
             if follow {
@@ -3268,7 +3285,6 @@ fn save_settings_from_ui(ui: &AppWindow, app: &Shared) {
     st.store.settings.close_to_tray = ui.get_close_to_tray();
     st.store.settings.autoconnect = ui.get_autoconnect();
     st.store.settings.kill_switch = ui.get_kill_switch();
-    st.store.settings.pause_tailscale_dns = ui.get_pause_tailscale_dns();
     if ui.get_autostart() != st.store.settings.autostart {
         st.store.settings.autostart = ui.get_autostart();
         if let Err(e) = autostart::set(st.store.settings.autostart) {
@@ -3278,11 +3294,6 @@ fn save_settings_from_ui(ui: &AppWindow, app: &Shared) {
     }
     let mode = (st.store.settings.proxy_mode, st.store.settings.proxy_port);
     st.store.settings.proxy_mode = ui.get_proxy_mode();
-    // A stack change takes effect on the next connection. Changing the
-    // selection alone must not tear down the current tunnel.
-    if let Some(stack) = TunStack::AVAILABLE.get(ui.get_tun_stack_index() as usize) {
-        st.store.settings.tun_stack = *stack;
-    }
     // Below 1024 takes root; a port typed digit by digit is saved on every
     // keystroke, and "2" of "20808" made the reconnect fail ("port 2 is used").
     if let Some(port) = ui.get_proxy_port().trim().parse::<u16>().ok().filter(|&p| p >= 1024) {

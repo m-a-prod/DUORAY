@@ -7320,7 +7320,7 @@ SOFTWARE.
 ------------------------------------------------------------------------
 MIT License (MIT)
 Used by:
-  - duotun 0.3.0
+  - duotun 0.3.1
 
 MIT License
 
