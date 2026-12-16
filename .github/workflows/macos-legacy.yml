@@ -1,6 +1,6 @@
 # A test build for old Intel Macs (macOS 10.15 Catalina), started by hand.
 # Not part of releases: the bundled xray is built with a Go that officially
-# wants macOS 11, so whether it runs on 10.15 is what this build checks.
+# wants macOS 13, so whether it runs on 10.15 is what this build checks.
 name: macos-legacy
 
 on:

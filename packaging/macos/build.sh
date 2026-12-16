@@ -7,7 +7,7 @@
 # Usage: packaging/macos/build.sh [aarch64|x86_64]   (default: this machine)
 # Building the embedded DUOTUN netstack requires Go with cgo and Clang.
 # MACOS_MIN=10.15 builds for an older macOS (a test build for old Intel Macs;
-# the bundled xray is built with a Go that officially wants macOS 11).
+# the bundled xray currently targets macOS 13).
 set -eu
 cd "$(dirname "$0")/../.."
 
