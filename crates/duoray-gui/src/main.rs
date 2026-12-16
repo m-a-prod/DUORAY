@@ -341,7 +341,6 @@ fn main() -> anyhow::Result<()> {
     // alpha: OpenGL (FemtoVG), as the software one cannot. Read before the
     // window exists, so switching it takes a restart. Linux only: on Windows
     // neither renderer gives DWM an alpha channel, so acrylic never showed.
-    // The Mac sidebar uses its own AppKit material in mac_window.
     let glass = cfg!(target_os = "linux") && Store::load(&path).is_ok_and(|s| s.settings.glass);
     GLASS.store(glass, std::sync::atomic::Ordering::Relaxed);
     #[cfg(target_os = "macos")]
@@ -3439,8 +3438,6 @@ fn apply_appearance(ui: &AppWindow, s: &duoray_core::store::Settings) {
         g.set_c_outline(p.outline.map_or(slint::Color::from_argb_u8(0, 0, 0, 0), c));
     }
     ui.global::<Theme>().set_text_scale(s.text_scale.clamp(80, 150) as f32 / 100.0);
-    #[cfg(target_os = "macos")]
-    ui.set_glass_enabled(s.glass);
     let glass = GLASS.load(std::sync::atomic::Ordering::Relaxed) && s.glass;
     ui.global::<Theme>().set_glass(if glass { s.glass_opacity.clamp(30, 100) as f32 / 100.0 } else { 1.0 });
     ui.set_font_family(s.font.clone().into());

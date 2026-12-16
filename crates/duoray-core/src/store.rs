@@ -86,7 +86,7 @@ pub struct Settings {
     pub favorites: Vec<String>,
     /// The window asks for this PIN at start and when opened from the tray.
     pub pin_lock: Option<crate::pin::PinLock>,
-    /// Liquid Glass sidebar on Mac, translucent window on Linux (next start).
+    /// Translucent window on Linux, applied at the next start.
     pub glass: bool,
     /// How opaque the glass is, percent.
     pub glass_opacity: u32,

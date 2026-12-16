@@ -1,6 +1,6 @@
 //! Extend the content under the Mac title bar. AppKit still owns the frame,
 //! traffic lights, toolbar, window dragging and full-screen transitions.
-use crate::{AppWindow, Theme};
+use crate::AppWindow;
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
@@ -8,8 +8,7 @@ use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandl
 use slint::winit_030::winit::window::{Theme as WindowTheme, Window};
 
 unsafe extern "C" {
-    fn duoray_has_glass() -> bool;
-    fn duoray_style_window(view: *mut std::ffi::c_void, width: f64, inset: f64, title: f64, bg: u32) -> bool;
+    fn duoray_style_window(view: *mut std::ffi::c_void, width: f64, title: f64);
 }
 
 pub fn select_backend() -> Result<(), slint::PlatformError> {
@@ -23,10 +22,6 @@ pub fn select_backend() -> Result<(), slint::PlatformError> {
 
 pub fn install(ui: &AppWindow) {
     ui.set_mac_frame(true);
-    // The software renderer cannot composite an AppKit material below its pixels.
-    let software = std::env::var("SLINT_BACKEND").is_ok_and(|s| s.to_lowercase().contains("software"));
-    // SAFETY: this is a runtime availability check with no arguments.
-    ui.set_mac_glass_available(!software && unsafe { duoray_has_glass() });
     let weak = ui.as_weak();
     ui.on_mac_layout_changed(move || {
         if let Some(ui) = weak.upgrade() {
@@ -57,12 +52,7 @@ fn update(ui: &AppWindow, window: &Window) {
     });
     let scale = f64::from(ui.window().scale_factor()) / window.scale_factor();
     let width = f64::from(ui.get_mac_sidebar_width()) * scale;
-    let inset = f64::from(ui.get_mac_inset()) * scale;
     let title = f64::from(ui.get_mac_title_height()) * scale;
-    let bg = ui.global::<Theme>().get_bg().color().as_argb_encoded();
     // SAFETY: this is winit's live NSView, borrowed on the UI thread for this call only.
-    let styled = unsafe { duoray_style_window(raw.ns_view.as_ptr(), width, inset, title, bg) };
-    if !styled && ui.get_mac_glass_available() {
-        ui.set_mac_glass_available(false);
-    }
+    unsafe { duoray_style_window(raw.ns_view.as_ptr(), width, title) };
 }

@@ -1330,9 +1330,8 @@ component SettingsPage inherits Rectangle {
     in-out property <bool> glass-enabled;
     in-out property <float> glass-opacity: 75;
     in property <bool> glass-active;
-    // Linux can blur the entire window. macOS can add a native sidebar.
+    // «Матовое стекло» works on Linux only; elsewhere the setting is hidden.
     in property <bool> glass-supported;
-    in property <bool> mac-glass-available;
     callback restart-app();
     callback pin-toggle();
     callback pin-change();
@@ -1755,13 +1754,6 @@ component SettingsPage inherits Rectangle {
                         toggled => {
                             root.changed();
                         }
-                    }
-                    if root.mac-glass-available: Divider { }
-                    if root.mac-glass-available: ToggleRow {
-                        title: @tr("Стеклянная боковая панель");
-                        description: @tr("Эффект Liquid Glass для панели с подписками.");
-                        checked <=> root.glass-enabled;
-                        toggled => { root.changed(); }
                     }
                     if root.glass-supported: Divider { }
                     if root.glass-supported: ToggleRow {
@@ -3495,18 +3487,11 @@ export component AppWindow inherits Window {
     min-height: 500px;
     // Keep the Mac title bar inside the window and the logo below its buttons.
     in property <bool> mac-frame;
-    in property <bool> mac-glass-available <=> settings-page.mac-glass-available;
-    out property <length> mac-inset: root.mac-glass-available && root.glass-enabled ? 8px : 0px;
     out property <length> mac-title-height: 50px;
     out property <length> mac-sidebar-width: sidebar.width;
     callback mac-layout-changed();
-    changed mac-inset => { root.mac-layout-changed(); }
     changed mac-sidebar-width => { if root.mac-frame { root.mac-layout-changed(); } }
-    property <brush> mac-background: Theme.bg;
-    changed mac-background => { if root.mac-frame { root.mac-layout-changed(); } }
-    // Keep the backing surface stable when the sidebar is toggled. Changing
-    // window transparency at runtime makes winit clear the AppKit background.
-    background: root.mac-glass-available ? transparent : Theme.glassy ? Theme.bg.with-alpha(Theme.glass) : Theme.bg;
+    background: Theme.glassy ? Theme.bg.with-alpha(Theme.glass) : Theme.bg;
     default-font-size: Theme.fs-body;
     default-font-family: root.font-family;
 
@@ -3984,14 +3969,15 @@ export component AppWindow inherits Window {
                 preferred-width: self.min-width;
                 max-width: 380px;
                 horizontal-stretch: 32;
-                background: root.mac-inset > 0px ? transparent : Theme.glassy ? Theme.card.with-alpha(0.45) : Theme.card;
-                if root.mac-inset == 0px: Rectangle {
+                background: Theme.glassy ? Theme.card.with-alpha(0.45) : Theme.card;
+                // Edge line, for themes with an outline.
+                Rectangle {
                     x: parent.width - 1px;
                     width: 1px;
                     background: Theme.outline;
                 }
                 property <bool> compact: self.height < 600px;
-                property <length> inset: 18px - root.mac-inset;
+                property <length> inset: 18px;
                 property <length> edge: compact ? 8px : inset;
                 property <length> header-top: root.mac-frame ? root.mac-title-height : edge;
                 property <length> gap: compact ? 6px : 14px;
@@ -4477,10 +4463,10 @@ export component AppWindow inherits Window {
                     }
                 }
                 controls := VerticalLayout {
-                    x: parent.inset + root.mac-inset;
-                    width: parent.width - self.x - parent.inset;
+                    x: parent.inset;
+                    width: parent.width - 2 * parent.inset;
                     height: self.preferred-height;
-                    y: parent.height - self.height - parent.edge - parent.footer - root.mac-inset;
+                    y: parent.height - self.height - parent.edge - parent.footer;
                     spacing: parent.gap;
 
                     // Connection card

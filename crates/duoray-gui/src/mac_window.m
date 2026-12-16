@@ -25,24 +25,16 @@
 @end
 
 @interface DuorayToolbar : NSToolbar
-@property(nonatomic, strong) NSView *sidebar;
 @property(nonatomic, strong) DuorayDragArea *dragArea;
 @end
 
 @implementation DuorayToolbar
 @end
 
-bool duoray_has_glass(void) {
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-    if (@available(macOS 26.0, *)) return true;
-#endif
-    return false;
-}
-
-bool duoray_style_window(void *rawView, double width, double inset, double title, uint32_t bg) {
+void duoray_style_window(void *rawView, double width, double title) {
     NSView *view = (__bridge NSView *)rawView;
     NSWindow *window = view.window;
-    if (!window || view != window.contentView) return false;
+    if (!window || view != window.contentView) return;
 
     DuorayToolbar *toolbar = (DuorayToolbar *)window.toolbar;
     if (![toolbar isKindOfClass:DuorayToolbar.class]) {
@@ -59,34 +51,4 @@ bool duoray_style_window(void *rawView, double width, double inset, double title
     const CGFloat height = NSHeight(view.bounds);
     toolbar.dragArea.sidebarWidth = width;
     toolbar.dragArea.frame = NSMakeRect(0, view.isFlipped ? 0 : height - title, NSWidth(view.bounds), title);
-
-    window.backgroundColor = [NSColor colorWithSRGBRed:((bg >> 16) & 255) / 255.
-                                                 green:((bg >> 8) & 255) / 255.
-                                                  blue:(bg & 255) / 255. alpha:1];
-    if (inset == 0) {
-        [toolbar.sidebar removeFromSuperview];
-        toolbar.sidebar = nil;
-        return true;
-    }
-
-#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
-    if (@available(macOS 26.0, *)) {
-        if (!view.superview) return false;
-
-        // Leave winit's contentView and OpenGL layer intact. Only the background
-        // belongs below it. The sidebar's text, lists and buttons stay in Slint.
-        if (!toolbar.sidebar) {
-            NSGlassEffectView *material = [NSGlassEffectView new];
-            material.cornerRadius = 18;
-            material.autoresizingMask = NSViewHeightSizable;
-            toolbar.sidebar = material;
-        }
-        if (toolbar.sidebar.superview != view.superview) {
-            [view.superview addSubview:toolbar.sidebar positioned:NSWindowBelow relativeTo:view];
-        }
-        toolbar.sidebar.frame = NSMakeRect(inset, inset, MAX(0, width - inset), MAX(0, height - 2 * inset));
-        return true;
-    }
-#endif
-    return false;
 }
