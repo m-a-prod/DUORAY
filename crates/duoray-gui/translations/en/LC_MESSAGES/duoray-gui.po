@@ -369,9 +369,6 @@ msgstr "What goes around the VPN. “Direct” means with your usual internet an
 msgid "Продвинутый режим"
 msgstr "Advanced mode"
 
-msgid "Свои правила по доменам, IP и портам, несколько профилей. Для тех, кто знает, что такое geosite и CIDR."
-msgstr "Your own rules by domains, IPs and ports, several profiles. For those who know what geosite and CIDR are."
-
 msgid "НАПРЯМУЮ"
 msgstr "DIRECT"
 
@@ -414,21 +411,6 @@ msgstr "Other traffic"
 msgid "Правила подписки"
 msgstr "Subscription rules"
 
-msgid "После ваших правил применять правила из подписки. Если выключить, работают только ваши."
-msgstr "Apply the subscription's rules after yours. When off, only yours work."
-
-msgid "ПРАВИЛА"
-msgstr "RULES"
-
-msgid "Добавить правило"
-msgstr "Add rule"
-
-msgid "Правил нет. Пример: «Напрямую» + домены «geosite:category-ru» или IP «geoip:ru»."
-msgstr "No rules. Example: “Direct” + domains “geosite:category-ru” or IP “geoip:ru”."
-
-msgid "Правила проверяются сверху вниз, срабатывает первое подходящее. Домены: example.com (с поддоменами), full:, keyword:, regexp:, geosite:… IP: адреса, подсети, geoip:ru, geoip:ru-whitelist, geoip:private. Через запятую."
-msgstr "Rules are checked top to bottom; the first match wins. Domains: example.com (with subdomains), full:, keyword:, regexp:, geosite:… IP: addresses, subnets, geoip:ru, geoip:ru-whitelist, geoip:private. Comma-separated."
-
 msgid "ПРИЛОЖЕНИЯ"
 msgstr "APPS"
 
@@ -441,9 +423,6 @@ msgstr "These programs bypass the VPN"
 msgid "Только эти программы — через VPN"
 msgstr "Only these programs use the VPN"
 
-msgid "Все программы идут по правилам выше."
-msgstr "All programs follow the rules above."
-
 msgid "Выбранные программы работают с вашим обычным IP: например, Steam и игры, торрент-клиенты, рабочие программы."
 msgstr "The selected programs work with your usual IP: for example Steam and games, torrent clients, work programs."
 
@@ -455,12 +434,6 @@ msgstr "steam.exe, Telegram or a path"
 
 msgid "Добавить"
 msgstr "Add"
-
-msgid "Скрыть"
-msgstr "Hide"
-
-msgid "Из запущенных"
-msgstr "From running"
 
 msgid "БАЗЫ"
 msgstr "DATABASES"
@@ -1698,10 +1671,6 @@ msgstr "this is not a DUORAY settings file"
 msgid "файл из более новой версии DUORAY, обновите её"
 msgstr "the file is from a newer DUORAY version, update it"
 
-
-msgid "Выбрать из запущенных"
-msgstr "Choose running applications"
-
 msgid "Выбранные приложения"
 msgstr "Selected applications"
 
@@ -1764,3 +1733,189 @@ msgstr "TUN stack"
 
 msgid "Выбор применится при следующем подключении."
 msgstr "Takes effect the next time you connect."
+
+msgid "Действия с правилом"
+msgstr "Rule actions"
+
+msgid "Изменить"
+msgstr "Edit"
+
+msgid "Выше"
+msgstr "Move up"
+
+msgid "Ниже"
+msgstr "Move down"
+
+msgid "Удалить правило {}?"
+msgstr "Delete rule {}?"
+
+msgid "Профиль"
+msgstr "Profile"
+
+msgid "+ Правило"
+msgstr "+ Rule"
+
+msgid "+ Добавить правило"
+msgstr "+ Add rule"
+
+msgid "Поиск"
+msgstr "Search"
+
+msgid "Поиск по правилам"
+msgstr "Search rules"
+
+msgid "Очистить поиск"
+msgstr "Clear search"
+
+msgid "Все правила"
+msgstr "All rules"
+
+msgid "Срабатывает первое подходящее правило."
+msgstr "The first matching rule wins."
+
+msgid "{} из {}"
+msgstr "{} of {}"
+
+msgid "Правил: {}"
+msgstr "Rules: {}"
+
+msgid "В профиле пока нет правил"
+msgstr "No rules in this profile yet"
+
+msgid "Добавьте правило для сайта, IP, порта или списка из геобазы."
+msgstr "Add a rule for a site, IP address, port or geo list."
+
+msgid "Сбросить фильтр"
+msgstr "Clear filter"
+
+msgid "Новое правило"
+msgstr "New rule"
+
+msgid "В начало списка"
+msgstr "At the top"
+
+msgid "В конец списка"
+msgstr "At the bottom"
+
+msgid "УСЛОВИЕ"
+msgstr "CONDITION"
+
+msgid "Любые"
+msgstr "Any"
+
+msgid "ДЕЙСТВИЕ"
+msgstr "ACTION"
+
+msgid "Правила"
+msgstr "Rules"
+
+msgid "Профили"
+msgstr "Profiles"
+
+msgid "Приложения"
+msgstr "Apps"
+
+msgid "Геобазы"
+msgstr "Geo data"
+
+msgid "Выбирайте для сайтов, IP и портов один из трёх маршрутов. Сохраняйте разные наборы правил в профилях."
+msgstr "Route sites, IPs and ports through the VPN, connect directly or block them. Save different sets of rules in profiles."
+
+msgid "Удалить профиль «{}» и все его правила?"
+msgstr "Delete profile “{}” and all its rules?"
+
+msgid "Обработка доменов"
+msgstr "Domain strategy"
+
+msgid "Если ни одно ваше правило не подошло, использовать маршруты подписки. При отключении остальной трафик пойдёт через VPN."
+msgstr "Use subscription rules when none of your rules match. Turn this off to send remaining traffic through the VPN."
+
+msgid "Для остального трафика уже выбрано действие. Оно сработает раньше правил подписки."
+msgstr "The action chosen for remaining traffic takes priority over subscription rules."
+
+msgid "Для всех приложений действуют общие правила маршрутизации."
+msgstr "All apps use the same routing rules."
+
+msgid "Выбрать из запущенных"
+msgstr "Choose running applications"
+
+msgid "Нажмите «+», чтобы создать правило для всей группы GeoSite или GeoIP."
+msgstr "Click + to create a rule for the entire GeoSite or GeoIP group."
+
+msgid "Добавить правило для {}"
+msgstr "Add rule for {}"
+
+msgid "Домен и поддомены"
+msgstr "Domain and subdomains"
+
+msgid "Точный домен"
+msgstr "Exact domain"
+
+msgid "Слово в домене"
+msgstr "Domain keyword"
+
+msgid "Регулярное выражение"
+msgstr "Regular expression"
+
+msgid "IP или подсеть"
+msgstr "IP address or subnet"
+
+msgid "Порты и сеть"
+msgstr "Ports and network"
+
+msgid "Несколько условий"
+msgstr "Multiple conditions"
+
+msgid "Подойдут сам домен и все его поддомены. Можно вставить ссылку."
+msgstr "Matches the domain and all its subdomains. You can paste a URL."
+
+msgid "Только указанные имена, без поддоменов."
+msgstr "Only the listed domains, excluding subdomains."
+
+msgid "Совпадение в любой части имени домена."
+msgstr "Matches anywhere in a domain name."
+
+msgid "Шаблон для имени домена без пробелов и запятых."
+msgstr "Enter a domain pattern without spaces or commas."
+
+msgid "Названия списков доменов из geosite.dat. Префикс geosite: добавится сам."
+msgstr "Enter domain lists from geosite.dat. The geosite: prefix is added automatically."
+
+msgid "IPv4, IPv6 и подсети в формате CIDR."
+msgstr "IPv4, IPv6 and subnets in CIDR notation."
+
+msgid "Метки из geoip.dat. Префикс geoip: добавится сам."
+msgstr "Enter tags from geoip.dat. The geoip: prefix is added automatically."
+
+msgid "Укажите порты или выберите только TCP или UDP."
+msgstr "Specify ports or choose just TCP or UDP."
+
+msgid "Внутри поля достаточно одного совпадения. Все заполненные поля должны совпасть одновременно."
+msgstr "At least one value must match in each non-empty field."
+
+msgid "Нет условий"
+msgstr "No conditions"
+
+msgid "Проверьте регулярное выражение."
+msgstr "Check the regular expression."
+
+msgid "Введите значение условия."
+msgstr "Enter a value for the condition."
+
+msgid "Укажите порты от 1 до 65535 или диапазон, например 8000-8100."
+msgstr "Enter ports from 1 to 65535 or a range such as 8000-8100."
+
+msgid "Проверьте параметры правила."
+msgstr "Check the rule settings."
+
+msgid "Задайте хотя бы одно условие."
+msgstr "Set at least one condition."
+
+msgid "Проверьте домен «{s}»."
+msgstr "Check the domain “{s}”."
+
+msgid "Проверьте IP или подсеть «{s}»."
+msgstr "Check the IP or subnet “{s}”."
+
+msgid "Проверьте метку «{s}»."
+msgstr "Check the tag “{s}”."

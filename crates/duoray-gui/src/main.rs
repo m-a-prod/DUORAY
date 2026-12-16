@@ -34,6 +34,7 @@ mod qr;
 mod netcheck;
 mod pinlock;
 mod speed;
+mod routing_rules;
 mod routing_ui;
 mod server_edit;
 #[cfg(unix)]
@@ -1435,6 +1436,7 @@ fn main() -> anyhow::Result<()> {
                 slint::Timer::single_shot(std::time::Duration::from_secs(1), move || {
                     let ui = ui_weak.unwrap();
                     snapshot(ui.window(), &prefix.with_extension("routing.png"));
+                    ui.set_routing_picking(false);
                     ui.set_routing_geo_search_query("ru".into());
                     ui.set_routing_geo_results(ModelRc::new(VecModel::from(vec![
                         GeoRow { source: "geosite".into(), tag: "category-ru".into(), value: "domain:vk.com".into() },
@@ -3278,6 +3280,7 @@ fn save_settings_from_ui(ui: &AppWindow, app: &Shared) {
         // At once: the .slint strings switch by themselves, the ones made in
         // Rust on the render below.
         i18n::set(i18n::english_for(language));
+        routing_ui::load(ui, &st.store.settings.routing);
     }
     let font = ui.get_font_choice().to_string();
     st.store.settings.font = if font == SYSTEM_FONT || font == tr(SYSTEM_FONT) { String::new() } else { font };

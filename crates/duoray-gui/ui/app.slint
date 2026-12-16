@@ -650,6 +650,7 @@ component ComboBox inherits Rectangle {
     in-out property <int> current-index: 0;
     in-out property <string> current-value: root.model[root.current-index];
     callback selected(string);
+    in property <int> max-items: 8;
     property <length> item-height: 34px;
     min-width: 160px;
     min-height: 36px;
@@ -727,7 +728,7 @@ component ComboBox inherits Rectangle {
         x: 0;
         y: root.height + 4px;
         width: root.width;
-        height: min(8, root.model.length) * root.item-height + 12px;
+        height: min(root.max-items, root.model.length) * root.item-height + 12px;
         close-policy: close-on-click-outside;
         Rectangle {
             background: Theme.bg;
@@ -739,7 +740,7 @@ component ComboBox inherits Rectangle {
             drop-shadow-color: Theme.shadow;
             // Short lists are shown whole: a ListView of exactly fitting rows
             // still grows a scrollbar at fractional scales (1.25).
-            if root.model.length <= 8: VerticalLayout {
+            if root.model.length <= root.max-items: VerticalLayout {
                 padding: 6px;
                 for value[i] in root.model: ComboItem {
                     height: root.item-height;
@@ -751,7 +752,7 @@ component ComboBox inherits Rectangle {
                     }
                 }
             }
-            if root.model.length > 8: ListView {
+            if root.model.length > root.max-items: ListView {
                 x: 6px;
                 y: 6px;
                 width: parent.width - 12px;
@@ -920,6 +921,7 @@ component MenuItem inherits Rectangle {
 component TextField inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
+    in property <length> end-padding: 12px;
     callback edited();
     callback accepted();
     callback key-pressed(KeyEvent) -> EventResult;
@@ -933,7 +935,7 @@ component TextField inherits Rectangle {
     animate border-color { duration: 120ms; easing: ease-out; }
     input := TextInput {
         x: 12px;
-        width: parent.width - 24px;
+        width: parent.width - 12px - root.end-padding;
         height: parent.height;
         vertical-alignment: center;
         font-size: Theme.fs-body;
@@ -953,6 +955,8 @@ component TextField inherits Rectangle {
         x: 12px;
         height: parent.height;
         vertical-alignment: center;
+        width: parent.width - 12px - root.end-padding;
+        overflow: elide;
         text: root.placeholder;
         font-size: Theme.fs-body;
         color: Theme.muted;
@@ -2276,133 +2280,766 @@ export struct GeoRow {
     value: string,
 }
 
-// One advanced rule; lists are free text, parsed by the app.
-export struct RuleRow {
-    enabled: bool,
-    // 0 via VPN, 1 direct, 2 block
-    action: int,
-    domains: string,
+// The position is always in the unfiltered profile. Drafts are not applied
+// until the dialog's Save action, even when the tunnel is already running.
+export struct RuleDraft {
+    kind: int,
+    value: string,
     ips: string,
     ports: string,
-    // 0 TCP+UDP, 1 TCP, 2 UDP
     network: int,
+    action: int,
 }
 
-component RuleCard inherits Rectangle {
-    in property <RuleRow> rule;
-    in property <int> index;
-    in property <bool> first;
-    in property <bool> last;
-    callback edited(RuleRow);
+export struct RuleRow {
+    position: int,
+    enabled: bool,
+    title: string,
+    detail: string,
+    keywords: string,
+    draft: RuleDraft,
+}
+
+export struct RuleHelp {
+    hint: string,
+    example: string,
+    combined: bool,
+    transport: bool,
+}
+
+component RouteTabs inherits Rectangle {
+    in property <[string]> labels;
+    in-out property <int> current;
+    height: max(38px, 30px * Theme.text-scale);
+    background: Theme.fg.with-alpha(0.06);
+    border-radius: 10px;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for label[i] in root.labels: Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 0px;
+            border-radius: 8px;
+            background: i == root.current ? Theme.tonal : tab.pressed ? Theme.selection
+                : tab.has-hover ? Theme.fg.with-alpha(0.08) : transparent;
+            animate background { duration: 100ms; }
+            accessible-role: button;
+            accessible-label: label;
+            accessible-checkable: true;
+            accessible-checked: i == root.current;
+            accessible-action-default => {
+                root.current = i;
+            }
+            Text {
+                text: label;
+                font-size: Theme.fs-body;
+                color: i == root.current ? Theme.on-tonal : Theme.fg;
+                font-weight: i == root.current ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            tab := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.current = i;
+                }
+            }
+        }
+    }
+}
+
+component RouteListItem inherits Rectangle {
+    in property <RuleRow> item;
+    in property <int> count;
+    in property <bool> sortable;
+    in property <bool> dragged;
+    callback edit();
+    callback toggle();
     callback move(int);
     callback remove();
-    background: Theme.bg;
-    border-radius: 10px;
-    height: rule-layout.preferred-height;
-    rule-layout := VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+    property <bool> compact: self.width < 450px * Theme.text-scale;
+    property <bool> confirming;
+    changed item => {
+        root.confirming = false;
+        enabled-switch.checked = root.item.enabled;
+    }
+    property <int> action: root.item.draft.action;
+    property <string> target: root.action == 0 ? @tr("Через VPN") : root.action == 1 ? @tr("Напрямую") : @tr("Блокировать");
+    property <brush> tone: !root.item.enabled ? Theme.muted : root.action == 0 ? Theme.accent : root.action == 1 ? Theme.ok : Theme.danger;
+    background: root.dragged ? Theme.selection : hit.pressed ? Theme.fg.with-alpha(0.10)
+        : hit.has-hover || keys.has-focus ? Theme.fg.with-alpha(0.055) : transparent;
+    accessible-role: button;
+    accessible-label: root.item.title + ", " + root.item.detail + ", " + root.target;
+    accessible-action-default => { root.edit(); }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.edit();
+                return accept;
+            }
+            if event.modifiers.alt && root.sortable {
+                if event.text == Key.UpArrow && root.item.position > 0 {
+                    root.move(root.item.position - 1);
+                    return accept;
+                }
+                if event.text == Key.DownArrow && root.item.position + 1 < root.count {
+                    root.move(root.item.position + 1);
+                    return accept;
+                }
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.edit(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                menu.show();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: root.compact ? 6px : 10px;
+        if root.sortable: Image {
+            source: @image-url("icons/grip.svg");
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            colorize: Theme.muted;
+        }
+        if !root.compact || !root.sortable: Text {
+            text: root.item.position + 1;
+            width: root.count < 100 ? 20px : 36px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: Theme.fs-small;
+            color: Theme.muted;
+            overflow: elide;
+        }
+        VerticalLayout {
+            min-width: 0px;
+            preferred-width: 0px;
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text {
+                text: root.item.title;
+                color: root.item.enabled ? Theme.fg : Theme.muted;
+                font-weight: 600;
+                font-size: Theme.fs-title;
+                overflow: elide;
+            }
+            Text {
+                text: root.compact ? root.target + "  ·  " + root.item.detail : root.item.detail;
+                color: root.compact ? root.tone : Theme.muted;
+                font-size: Theme.fs-small;
+                overflow: elide;
+            }
+        }
+        if !root.compact: Rectangle {
+            height: 26px * max(1, Theme.text-scale);
+            y: (parent.height - self.height) / 2;
+            width: 114px * Theme.text-scale;
+            border-radius: 7px;
+            background: root.tone.with-alpha(0.10);
+            Text {
+                text: root.target;
+                font-size: Theme.fs-small;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                color: root.tone;
+                overflow: elide;
+            }
+        }
+        enabled-switch := Switch {
+            y: (parent.height - self.height) / 2;
+            checked: root.item.enabled;
+            accessible-label: root.item.title;
+            toggled => { root.toggle(); }
+        }
+        IconButton {
+            icon: Icons.more;
+            y: (parent.height - self.height) / 2;
+            accessible-role: button;
+            accessible-label: @tr("Действия с правилом");
+            accessible-action-default => { menu.show(); }
+            clicked => { menu.show(); }
+        }
+    }
+    Rectangle {
+        height: 1px;
+        y: parent.height - self.height;
+        background: Theme.fg.with-alpha(0.09);
+    }
+    menu := PopupWindow {
+        width: 200px * max(1, Theme.text-scale);
+        height: actions.preferred-height;
+        x: root.width - self.width - 6px;
+        y: root.height - 4px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.bg;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 20px;
+            drop-shadow-color: Theme.shadow;
+            actions := VerticalLayout {
+                padding: 6px;
+                MenuItem {
+                    text: @tr("Изменить");
+                    clicked => { menu.close(); root.edit(); }
+                }
+                // Conditional items lose their parent when the popup closes.
+                if root.sortable: MenuItem {
+                    text: @tr("Выше");
+                    enabled: root.item.position > 0;
+                    clicked => { root.move(root.item.position - 1); menu.close(); }
+                }
+                if root.sortable: MenuItem {
+                    text: @tr("Ниже");
+                    enabled: root.item.position + 1 < root.count;
+                    clicked => { root.move(root.item.position + 1); menu.close(); }
+                }
+                MenuItem {
+                    text: @tr("Удалить");
+                    danger: true;
+                    clicked => { menu.close(); root.confirming = true; }
+                }
+            }
+        }
+    }
+    if root.confirming: Rectangle {
+        background: Theme.card;
+        TouchArea { }
         HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
             spacing: 6px;
+            height: 40px;
+            y: (parent.height - self.height) / 2;
+            Text {
+                text: root.width < 345px * Theme.text-scale ? "#" + (root.item.position + 1)
+                    : @tr("Удалить правило {}?", root.item.position + 1);
+                horizontal-stretch: 1;
+                font-size: Theme.fs-body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Button {
+                text: @tr("Отмена");
+                y: (parent.height - self.height) / 2;
+                clicked => { root.confirming = false; }
+            }
+            Button {
+                text: @tr("Удалить");
+                y: (parent.height - self.height) / 2;
+                clicked => { root.confirming = false; root.remove(); }
+            }
+        }
+    }
+}
+
+component RouteList inherits Rectangle {
+    in property <[RuleRow]> rules;
+    in property <[string]> profiles;
+    in-out property <int> profile-index;
+    in-out property <int> default-action;
+    in property <bool> keep-panel;
+    in property <string> warnings;
+    callback select-profile(int);
+    callback changed();
+    callback edit(int);
+    callback toggle(int);
+    callback move(int, int);
+    callback remove(int);
+    pure callback filter([RuleRow], string, int) -> [RuleRow];
+    property <bool> compact: self.width < 550px * Theme.text-scale;
+    property <bool> short: self.height < 370px * Theme.text-scale;
+    property <length> action-width: min(self.width * 0.48, (root.compact ? 154px : 190px) * max(1, Theme.text-scale));
+    property <length> row-height: max(52px, 36px * Theme.text-scale + 16px);
+    property <[RuleRow]> matches: root.filter(root.rules, search.text, scope.current-index);
+    property <bool> filtered: scope.current-index != 0 || search.text != "";
+    property <bool> sortable: !root.filtered && root.rules.length > 1;
+    property <bool> scroll-to-end;
+
+    public function reset-filter() {
+        root.scroll-to-end = false;
+        search.text = "";
+        scope.current-index = 0;
+        list.content-y = 0px;
+    }
+
+    public function added(first: bool) {
+        root.reset-filter();
+        // Wait for ListView to measure the new model before scrolling.
+        root.scroll-to-end = !first;
+    }
+
+    function reveal(index: int) {
+        let y = index * root.row-height;
+        list.content-y = clamp(list.content-y, -y, min(0px, list.visible-height - y - root.row-height));
+    }
+
+    changed profile-index => { root.reset-filter(); }
+    VerticalLayout {
+        spacing: root.short ? 8px : 12px;
+        HorizontalLayout {
+            height: 40px;
+            spacing: 10px;
+            if !root.compact: Text {
+                text: @tr("Профиль");
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            ComboBox {
+                model: root.profiles;
+                min-width: 0px;
+                height: 36px;
+                y: 2px;
+                current-index <=> root.profile-index;
+                selected => { root.select-profile(self.current-index); }
+            }
+            Button {
+                width: root.action-width;
+                text: root.compact ? @tr("+ Правило") : @tr("+ Добавить правило");
+                primary: true;
+                clicked => { root.edit(-1); }
+            }
+        }
+        HorizontalLayout {
+            height: 36px;
+            spacing: 10px;
+            Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                search := TextField {
+                    width: parent.width;
+                    end-padding: self.text == "" ? 12px : 36px;
+                    placeholder: root.compact ? @tr("Поиск") : @tr("Поиск по правилам");
+                    edited => { list.content-y = 0px; }
+                    key-pressed(e) => {
+                        if e.text == Key.Escape {
+                            root.reset-filter();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                if search.text != "": IconButton {
+                    x: parent.width - self.width - 2px;
+                    icon: Icons.backspace;
+                    accessible-role: button;
+                    accessible-label: @tr("Очистить поиск");
+                    accessible-action-default => { search.text = ""; }
+                    clicked => { search.text = ""; list.content-y = 0px; }
+                }
+            }
+            scope := ComboBox {
+                width: root.action-width;
+                model: [@tr("Все правила"), @tr("Через VPN"), @tr("Напрямую"), @tr("Блокировать"), @tr("Выключено")];
+                selected => { list.content-y = 0px; }
+            }
+        }
+        if !root.short: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: @tr("Срабатывает первое подходящее правило.");
+                font-size: Theme.fs-small;
+                horizontal-stretch: 1;
+                color: Theme.muted;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            Text {
+                text: root.filtered ? @tr("{} из {}", root.matches.length, root.rules.length) : @tr("Правил: {}", root.rules.length);
+                color: Theme.muted;
+                font-size: Theme.fs-small;
+                vertical-alignment: center;
+            }
+        }
+        if root.warnings != "": warning-view := ScrollView {
+            height: min(68px, warnings-label.preferred-height + 12px);
+            content-width: self.visible-width;
+            content-height: warnings-label.preferred-height;
+            warnings-label := Text {
+                x: 0px;
+                width: warning-view.visible-width;
+                text: root.warnings;
+                color: Theme.warn;
+                font-size: Theme.fs-small;
+                wrap: word-wrap;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: Theme.outline;
+            background: Theme.card;
+            clip: true;
             VerticalLayout {
-                alignment: center;
-                Switch {
-                    checked: root.rule.enabled;
-                    toggled => {
-                        root.edited({ enabled: self.checked, action: root.rule.action, domains: root.rule.domains, ips: root.rule.ips, ports: root.rule.ports, network: root.rule.network });
+                padding: 1px;
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    list := ListView {
+                        changed content-height => {
+                            if root.scroll-to-end {
+                                root.scroll-to-end = false;
+                                self.content-y = min(0px, self.visible-height - self.content-height);
+                            }
+                        }
+                        // Material always reserves the horizontal scrollbar gutter.
+                        y: 0px;
+                        height: parent.height + 12px;
+                        content-width: self.visible-width;
+                        for rule in root.matches: RouteListItem {
+                            height: root.row-height;
+                            item: rule;
+                            count: root.rules.length;
+                            sortable: root.sortable;
+                            dragged: grip.from == rule.position;
+                            edit => { root.edit(rule.position); }
+                            toggle => { root.toggle(rule.position); }
+                            move(to) => { root.move(rule.position, to); root.reveal(to); }
+                            remove => { root.remove(rule.position); }
+                        }
+                    }
+                    // Capture on the gutter, so scrolling a long virtualized
+                    // list cannot recycle the item holding the pointer.
+                    grip := TouchArea {
+                        x: 0px;
+                        width: 30px;
+                        height: min(list.visible-height, root.rules.length * root.row-height);
+                        y: 0px;
+                        enabled: root.sortable;
+                        mouse-cursor: self.pressed ? grabbing : grab;
+                        property <int> from: -1;
+                        property <int> to: clamp(floor((self.mouse-y - list.content-y) / root.row-height), 0, root.rules.length - 1);
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                self.from = self.to;
+                            } else if e.kind == PointerEventKind.up && self.from >= 0 {
+                                let start = self.from;
+                                self.from = -1;
+                                if start != self.to { root.move(start, self.to); }
+                            } else if e.kind == PointerEventKind.cancel {
+                                self.from = -1;
+                            }
+                        }
+                    }
+                    Timer {
+                        running: grip.from >= 0 && (grip.mouse-y < 20px || grip.mouse-y > list.visible-height - 20px);
+                        interval: 35ms;
+                        triggered => {
+                            list.content-y = clamp(list.content-y + (grip.mouse-y < 20px ? 12px : -12px),
+                                min(0px, list.visible-height - list.content-height), 0px);
+                        }
+                    }
+                    if grip.from >= 0 && grip.from != grip.to: Rectangle {
+                        y: clamp(list.content-y + (grip.to + (grip.to > grip.from ? 1 : 0)) * root.row-height - 1px, 0px, list.visible-height - 2px);
+                        height: 2px;
+                        background: Theme.accent;
+                    }
+                    if root.matches.length == 0: VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        alignment: center;
+                        Text {
+                            text: root.filtered ? @tr("Ничего не найдено") : @tr("В профиле пока нет правил");
+                            wrap: word-wrap;
+                            font-weight: 700;
+                            font-size: Theme.fs-title;
+                            horizontal-alignment: center;
+                        }
+                        if !root.filtered && list.visible-height >= 90px * Theme.text-scale: Text {
+                            text: @tr("Добавьте правило для сайта, IP, порта или списка из геобазы.");
+                            font-size: Theme.fs-small;
+                            color: Theme.muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        if root.filtered: HorizontalLayout {
+                            alignment: center;
+                            Button {
+                                text: @tr("Сбросить фильтр");
+                                clicked => { root.reset-filter(); }
+                            }
+                        }
+                    }
+                }
+                Divider { }
+                HorizontalLayout {
+                    height: max(root.short ? 52px : 60px, 40px * Theme.text-scale);
+                    padding: root.short ? 8px : 12px;
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: @tr("Остальной трафик");
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    ComboBox {
+                        width: min(parent.width * 0.55, 190px * max(1, Theme.text-scale));
+                        model: [root.keep-panel ? @tr("Как в подписке") : @tr("Через VPN"), @tr("Напрямую"), @tr("Блокировать")];
+                        current-index <=> root.default-action;
+                        selected => { root.changed(); }
                     }
                 }
             }
-            Text {
-                horizontal-stretch: 1;
-                text: @tr("Правило {}", root.index + 1);
-                font-size: Theme.fs-title;
-                font-weight: 700;
-                vertical-alignment: center;
-                color: root.rule.enabled ? Theme.fg : Theme.muted;
-            }
-            IconButton {
-                icon: Icons.arrow-up;
-                enabled: !root.first;
-                clicked => {
-                    root.move(-1);
-                }
-            }
-            IconButton {
-                icon: Icons.arrow-down;
-                enabled: !root.last;
-                clicked => {
-                    root.move(1);
-                }
-            }
-            IconButton {
-                icon: Icons.delete;
-                tint: Theme.danger;
-                clicked => {
-                    root.remove();
+        }
+    }
+}
+
+// Same palette as TextField, with room for pasted lists.
+component RuleValues inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> example;
+    callback key-pressed(KeyEvent) -> EventResult;
+    forward-focus: input;
+    height: max(60px, 46px * Theme.text-scale);
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.line;
+    background: Theme.fg.with-alpha(0.04);
+    if root.text == "": Text {
+        x: 12px;
+        y: 9px;
+        width: parent.width - 24px;
+        text: root.example;
+        color: Theme.muted;
+        wrap: word-wrap;
+    }
+    view := ScrollView {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 12px;
+        height: parent.height - 4px;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, input.preferred-height);
+        input := TextInput {
+            width: view.visible-width;
+            height: view.content-height;
+            key-pressed(e) => { root.key-pressed(e) }
+            vertical-alignment: top;
+            color: Theme.fg;
+            font-size: Theme.fs-body;
+            wrap: word-wrap;
+            cursor-position-changed(pos) => {
+                if pos.y + view.content-y < 0px {
+                    view.content-y = min(0px, -pos.y);
+                } else if pos.y + view.content-y > view.visible-height - Theme.fs-body * 1.5 {
+                    view.content-y = max(view.visible-height - view.content-height, view.visible-height - Theme.fs-body * 1.5 - pos.y);
                 }
             }
         }
-        HorizontalLayout {
-            spacing: 8px;
-            ComboBox {
-                height: 36px;
-                horizontal-stretch: 1;
-                model: [@tr("Через VPN"), @tr("Напрямую"), @tr("Блокировать")];
-                current-index: root.rule.action;
-                selected => {
-                    root.edited({ enabled: root.rule.enabled, action: self.current-index, domains: root.rule.domains, ips: root.rule.ips, ports: root.rule.ports, network: root.rule.network });
-                }
-            }
-            ComboBox {
-                height: 36px;
-                horizontal-stretch: 1;
-                model: [@tr("TCP и UDP"), @tr("Только TCP"), @tr("Только UDP")];
-                current-index: root.rule.network;
-                selected => {
-                    root.edited({ enabled: root.rule.enabled, action: root.rule.action, domains: root.rule.domains, ips: root.rule.ips, ports: root.rule.ports, network: self.current-index });
-                }
-            }
+    }
+}
+
+component RuleDialog inherits Rectangle {
+    in property <int> index;
+    in property <RuleDraft> initial;
+    in property <[string]> types;
+    in property <bool> has-rules;
+    pure callback help(int) -> RuleHelp;
+    pure callback change-kind(RuleDraft, int) -> RuleDraft;
+    pure callback error(RuleDraft) -> string;
+    callback save(RuleDraft, bool);
+    callback cancel();
+    property <int> kind: root.initial.kind;
+    property <string> value: root.initial.value;
+    property <string> ips: root.initial.ips;
+    property <RuleHelp> info: root.help(root.kind);
+    property <RuleDraft> draft: {
+        kind: root.kind, value: root.value, ips: root.ips, ports: ports.text,
+        network: network.current-index, action: action.current,
+    };
+    property <string> problem: root.error(root.draft);
+    property <bool> submitted;
+    property <bool> first: true;
+    property <bool> compact: root.height < 540px * Theme.text-scale;
+    property <length> inset: root.compact ? 16px : 22px;
+    property <length> gap: root.compact ? 6px : 10px;
+
+    changed kind => {
+        if root.info.transport { ports.focus(); }
+    }
+
+    function submit() {
+        root.submitted = true;
+        if root.problem == "" {
+            root.save(root.draft, root.first);
         }
-        HorizontalLayout {
-            spacing: 12px;
-            FieldLabel {
-                text: @tr("Домены");
-                width: 70px;
-            }
-            domains := TextField {
-                text: root.rule.domains;
-                placeholder: "youtube.com, geosite:google, keyword:ozon";
-                edited => {
-                    root.edited({ enabled: root.rule.enabled, action: root.rule.action, domains: domains.text, ips: root.rule.ips, ports: root.rule.ports, network: root.rule.network });
-                }
-            }
+    }
+
+    function shortcut(e: KeyEvent) -> EventResult {
+        if e.text == Key.Escape {
+            root.cancel();
+            return accept;
         }
-        HorizontalLayout {
-            spacing: 12px;
-            FieldLabel {
-                text: "IP";
-                width: 70px;
-            }
-            ips := TextField {
-                text: root.rule.ips;
-                placeholder: "1.2.3.4, 10.0.0.0/8, geoip:ru";
-                edited => {
-                    root.edited({ enabled: root.rule.enabled, action: root.rule.action, domains: root.rule.domains, ips: ips.text, ports: root.rule.ports, network: root.rule.network });
-                }
-            }
+        if (e.modifiers.control || e.modifiers.meta)
+            && (e.text == "s" || e.text == "S" || e.text == "ы" || e.text == "Ы" || e.text == Key.Return) {
+            root.submit();
+            return accept;
         }
-        HorizontalLayout {
-            spacing: 12px;
-            FieldLabel {
-                text: @tr("Порты");
-                width: 70px;
+        return reject;
+    }
+
+    background: #000000a0;
+    TouchArea { }
+    Rectangle {
+        width: min(540px * max(1, Theme.text-scale), parent.width - 40px);
+        height: min(parent.height - 24px, form.preferred-height + top.height + bottom.preferred-height + 2 * (root.inset + root.gap) + 1px);
+        background: Theme.bg;
+        border-width: 1px;
+        border-color: Theme.fg.with-alpha(0.18);
+        border-radius: 16px;
+        drop-shadow-blur: 32px;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-color: Theme.shadow;
+        keys := FocusScope {
+            init => {
+                if root.info.transport { ports.focus(); }
+                else { self.focus(); }
             }
-            ports := TextField {
-                text: root.rule.ports;
-                placeholder: "443, 27000-27100";
-                edited => {
-                    root.edited({ enabled: root.rule.enabled, action: root.rule.action, domains: root.rule.domains, ips: root.rule.ips, ports: ports.text, network: root.rule.network });
+            key-pressed(e) => { root.shortcut(e) }
+            VerticalLayout {
+                padding: root.inset;
+                spacing: root.gap;
+                top := HorizontalLayout {
+                    spacing: 8px;
+                    height: 36px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.index < 0 ? @tr("Новое правило") : @tr("Правило {}", root.index + 1);
+                        font-size: Theme.fs-heading;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                    if root.index < 0 && root.has-rules: ComboBox {
+                        width: 166px * max(1, Theme.text-scale);
+                        model: [@tr("В начало списка"), @tr("В конец списка")];
+                        selected => { root.first = self.current-index == 0; }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    ScrollView {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width + 12px;
+                        height: parent.height + 12px;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, form.preferred-height);
+                        form := VerticalLayout {
+                            alignment: start;
+                            spacing: root.gap;
+                            SectionLabel { text: @tr("УСЛОВИЕ"); }
+                            ComboBox {
+                                max-items: 9;
+                                model: root.types;
+                                current-index: root.kind;
+                                selected => {
+                                    let next = root.change-kind(root.draft, self.current-index);
+                                    root.value = next.value;
+                                    root.ips = next.ips;
+                                    root.kind = next.kind;
+                                    root.submitted = false;
+                                }
+                            }
+                            if root.info.combined: Text {
+                                text: @tr("Домены");
+                                color: Theme.muted;
+                            }
+                            if !root.info.transport: RuleValues {
+                                text <=> root.value;
+                                example: root.info.example;
+                                key-pressed(e) => { root.shortcut(e) }
+                                init => { self.focus(); }
+                            }
+                            if root.info.combined: VerticalLayout {
+                                spacing: 6px;
+                                Text { text: "IP / CIDR / GeoIP"; color: Theme.muted; }
+                                RuleValues {
+                                    text <=> root.ips;
+                                    example: "1.1.1.1, 10.0.0.0/8, geoip:ru";
+                                    key-pressed(e) => { root.shortcut(e) }
+                                }
+                            }
+                            Text {
+                                text: root.info.hint;
+                                color: Theme.muted;
+                                font-size: Theme.fs-small;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    horizontal-stretch: 1;
+                                    spacing: 6px;
+                                    Text { text: @tr("Порты"); color: Theme.muted; }
+                                    ports := TextField {
+                                        text: root.initial.ports;
+                                        placeholder: root.info.transport ? "443, 8000-8100" : @tr("Любые");
+                                        key-pressed(e) => { root.shortcut(e) }
+                                        accepted => { root.submit(); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    horizontal-stretch: 1;
+                                    spacing: 6px;
+                                    Text { text: @tr("Сеть"); color: Theme.muted; }
+                                    network := ComboBox {
+                                        min-width: 0px;
+                                        current-index: root.initial.network;
+                                        model: [@tr("TCP и UDP"), @tr("Только TCP"), @tr("Только UDP")];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                bottom := VerticalLayout {
+                    height: self.preferred-height;
+                    spacing: root.gap;
+                    SectionLabel { text: @tr("ДЕЙСТВИЕ"); }
+                    action := RouteTabs {
+                        labels: [@tr("Через VPN"), @tr("Напрямую"), @tr("Блокировать")];
+                        current: root.initial.action;
+                    }
+                    if root.problem != "" && (root.submitted || root.value != "" || ports.text != "" || root.ips != ""): Text {
+                        text: root.problem;
+                        color: Theme.danger;
+                        font-size: Theme.fs-small;
+                        wrap: word-wrap;
+                    }
+                    Divider { }
+                    HorizontalLayout {
+                        height: 40px;
+                        spacing: 8px;
+                        alignment: end;
+                        Button {
+                            text: @tr("Отмена");
+                            clicked => { root.cancel(); }
+                        }
+                        Button {
+                            text: root.index < 0 ? @tr("Добавить") : @tr("Сохранить");
+                            primary: true;
+                            clicked => { root.submit(); }
+                        }
+                    }
                 }
             }
         }
@@ -2634,10 +3271,12 @@ component RoutingPage inherits Rectangle {
     // Any switch or profile field changed; the app reads the properties.
     callback changed();
     callback game-toggled(int, bool);
-    callback rule-edited(int, RuleRow);
+    callback edit-rule(int);
+    callback add-geo-rule(GeoRow);
+    callback toggle-rule(int);
+    pure callback filter-rules([RuleRow], string, int) -> [RuleRow];
     callback rule-moved(int, int);
     callback rule-removed(int);
-    callback add-rule();
     callback add-profile();
     callback remove-profile();
     callback select-profile(int);
@@ -2649,34 +3288,125 @@ component RoutingPage inherits Rectangle {
     pure callback selected-app([string], string) -> int;
     callback pick-running();
 
+    property <length> inset: root.width < 600px * Theme.text-scale ? 16px : 24px;
+    property <int> section;
+    property <[string]> sections: [@tr("Правила"), @tr("Профили"), @tr("Приложения"), @tr("Геобазы")];
+    property <bool> compact: root.width < 470px * Theme.text-scale;
+    property <bool> confirm-profile;
+    changed section => {
+        root.confirm-profile = false;
+        routing-scroll.content-y = 0px;
+    }
+    changed advanced => {
+        root.section = 0;
+        routing-scroll.content-y = 0px;
+    }
+
     public function show-geo() {
-        routing-scroll.content-y = routing-scroll.visible-height - routing-content.preferred-height;
+        if root.advanced {
+            root.section = 3;
+        } else {
+            routing-scroll.content-y = routing-scroll.visible-height - routing-content.preferred-height;
+        }
+    }
+
+    public function rule-added(first: bool) {
+        root.section = 0;
+        rule-list.added(first);
+    }
+
+    header := VerticalLayout {
+        visible: root.advanced;
+        y: 0px;
+        height: root.advanced ? self.preferred-height : 0px;
+        padding-left: root.inset;
+        padding-right: root.inset;
+        padding-top: root.height < 540px ? 12px : root.inset;
+        padding-bottom: root.height < 540px ? 10px : 16px;
+        spacing: root.height < 540px ? 10px : 16px;
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.compact ? @tr("Продвинутый режим") : @tr("Маршрутизация");
+                font-size: root.compact ? Theme.fs-heading : Theme.fs-display;
+                font-weight: 800;
+                vertical-alignment: center;
+            }
+            if !root.compact: Text {
+                text: @tr("Продвинутый режим");
+                font-size: Theme.fs-small;
+                font-weight: 600;
+                color: Theme.muted;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            Switch {
+                y: (parent.height - self.height) / 2;
+                checked <=> root.advanced;
+                accessible-label: @tr("Продвинутый режим");
+                toggled => { root.changed(); }
+            }
+        }
+        if !root.compact: RouteTabs {
+            labels: root.sections;
+            current <=> root.section;
+        }
+        if root.compact: ComboBox {
+            model: root.sections;
+            current-index <=> root.section;
+        }
+    }
+
+    rule-list := RouteList {
+        visible: root.advanced && root.section == 0;
+        y: header.height;
+        x: root.inset;
+        width: parent.width - 2 * root.inset;
+        height: parent.height - self.y - root.inset;
+        rules: root.rules;
+        profiles: root.profiles;
+        profile-index <=> root.profile-index;
+        default-action <=> root.default-action;
+        keep-panel: root.keep-panel;
+        warnings: root.warnings;
+        select-profile(i) => { root.select-profile(i); }
+        changed => { root.changed(); }
+        edit(i) => { root.edit-rule(i); }
+        move(from, to) => { root.rule-moved(from, to); }
+        toggle(i) => { root.toggle-rule(i); }
+        remove(i) => { root.rule-removed(i); }
+        filter(rules, text, scope) => { root.filter-rules(rules, text, scope) }
     }
 
     routing-scroll := ScrollView {
+        visible: !root.advanced || root.section != 0;
+        y: header.height;
+        height: parent.height - self.y;
         content-width: max(self.visible-width, routing-content.min-width);
         content-height: max(self.visible-height, routing-content.preferred-height);
         routing-content := VerticalLayout {
-            padding: root.width < 600px * Theme.text-scale ? 16px : 24px;
+            padding: root.inset;
+            padding-top: root.advanced ? 0px : root.inset;
             spacing: 12px;
             alignment: start;
 
-            Text {
+            if !root.advanced: Text {
                 text: @tr("Маршрутизация");
                 font-size: Theme.fs-display;
                 font-weight: 800;
             }
-            Text {
+            if !root.advanced: Text {
                 text: @tr("Что пускать мимо VPN. «Напрямую» — значит с вашим обычным интернетом и IP. Всё остальное идёт так, как настроено в подписке.");
                 font-size: Theme.fs-small;
                 color: Theme.muted;
                 wrap: word-wrap;
             }
 
-            SettingsCard {
+            if !root.advanced: SettingsCard {
                 ToggleRow {
                     title: @tr("Продвинутый режим");
-                    description: @tr("Свои правила по доменам, IP и портам, несколько профилей. Для тех, кто знает, что такое geosite и CIDR.");
+                    description: @tr("Выбирайте для сайтов, IP и портов один из трёх маршрутов. Сохраняйте разные наборы правил в профилях.");
                     checked <=> root.advanced;
                     toggled => {
                         root.changed();
@@ -2767,7 +3497,7 @@ component RoutingPage inherits Rectangle {
                 }
             }
 
-            if root.advanced: VerticalLayout {
+            if root.advanced && root.section == 1: VerticalLayout {
                 height: self.preferred-height;
                 spacing: 12px;
                 SectionLabel {
@@ -2782,26 +3512,55 @@ component RoutingPage inherits Rectangle {
                             model: root.profiles;
                             current-index <=> root.profile-index;
                             selected => {
+                                root.confirm-profile = false;
                                 root.select-profile(self.current-index);
                             }
                         }
-                        Button {
-                            text: @tr("Новый");
-                            clicked => {
-                                root.add-profile();
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: @tr("Новый");
+                                clicked => {
+                                    root.confirm-profile = false;
+                                    root.add-profile();
+                                }
+                            }
+                            Button {
+                                text: @tr("Удалить");
+                                enabled: root.profiles.length > 1;
+                                clicked => {
+                                    root.confirm-profile = !root.confirm-profile;
+                                }
                             }
                         }
-                        Button {
-                            text: @tr("Удалить");
-                            enabled: root.profiles.length > 1;
-                            clicked => {
-                                root.remove-profile();
+                    }
+                    if root.confirm-profile: VerticalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: @tr("Удалить профиль «{}» и все его правила?", root.profile-name);
+                            color: Theme.danger;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            Button {
+                                text: @tr("Отмена");
+                                clicked => { root.confirm-profile = false; }
+                            }
+                            Button {
+                                text: @tr("Удалить");
+                                clicked => {
+                                    root.confirm-profile = false;
+                                    root.remove-profile();
+                                }
                             }
                         }
                     }
                     HorizontalLayout {
                         spacing: 12px;
                         FieldLabel {
+                            width: root.compact ? 100px : 150px;
                             text: @tr("Название");
                         }
                         TextField {
@@ -2814,21 +3573,8 @@ component RoutingPage inherits Rectangle {
                     HorizontalLayout {
                         spacing: 12px;
                         FieldLabel {
-                            text: @tr("Остальной трафик");
-                        }
-                        ComboBox {
-                            height: 36px;
-                            model: [@tr("Через VPN"), @tr("Напрямую"), @tr("Блокировать")];
-                            current-index <=> root.default-action;
-                            selected => {
-                                root.changed();
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        FieldLabel {
-                            text: "Domain strategy";
+                            width: root.compact ? 100px : 150px;
+                            text: root.compact ? @tr("Домены") : @tr("Обработка доменов");
                         }
                         ComboBox {
                             height: 36px;
@@ -2843,63 +3589,23 @@ component RoutingPage inherits Rectangle {
                     Divider { }
                     ToggleRow {
                         title: @tr("Правила подписки");
-                        description: @tr("После ваших правил применять правила из подписки. Если выключить, работают только ваши.");
+                        description: root.default-action == 0 ? @tr("Если ни одно ваше правило не подошло, использовать маршруты подписки. При отключении остальной трафик пойдёт через VPN.")
+                            : @tr("Для остального трафика уже выбрано действие. Оно сработает раньше правил подписки.");
                         checked <=> root.keep-panel;
                         toggled => {
                             root.changed();
                         }
                     }
                 }
-
-                HorizontalLayout {
-                    SectionLabel {
-                        text: @tr("ПРАВИЛА");
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    Button {
-                        text: @tr("Добавить правило");
-                        clicked => {
-                            root.add-rule();
-                        }
-                    }
-                }
-                if root.rules.length == 0: Text {
-                    text: @tr("Правил нет. Пример: «Напрямую» + домены «geosite:category-ru» или IP «geoip:ru».");
-                    font-size: Theme.fs-small;
-                    color: Theme.muted;
-                    wrap: word-wrap;
-                }
-                for r[i] in root.rules: RuleCard {
-                    rule: r;
-                    index: i;
-                    first: i == 0;
-                    last: i == root.rules.length - 1;
-                    edited(row) => {
-                        root.rule-edited(i, row);
-                    }
-                    move(d) => {
-                        root.rule-moved(i, d);
-                    }
-                    remove => {
-                        root.rule-removed(i);
-                    }
-                }
-                Text {
-                    text: @tr("Правила проверяются сверху вниз, срабатывает первое подходящее. Домены: example.com (с поддоменами), full:, keyword:, regexp:, geosite:… IP: адреса, подсети, geoip:ru, geoip:ru-whitelist, geoip:private. Через запятую.");
-                    font-size: Theme.fs-small;
-                    color: Theme.muted;
-                    wrap: word-wrap;
-                }
             }
 
-            SectionLabel {
+            if !root.advanced: SectionLabel {
                 text: @tr("ПРИЛОЖЕНИЯ");
             }
-            SettingsCard {
+            if !root.advanced || root.section == 2: SettingsCard {
                 HorizontalLayout {
                     spacing: 12px;
-                    FieldLabel {
+                    if !root.compact: FieldLabel {
                         text: @tr("Режим");
                     }
                     ComboBox {
@@ -2912,7 +3618,7 @@ component RoutingPage inherits Rectangle {
                     }
                 }
                 Text {
-                    text: root.app-mode == 0 ? @tr("Все программы идут по правилам выше.")
+                    text: root.app-mode == 0 ? @tr("Для всех приложений действуют общие правила маршрутизации.")
                         : root.app-mode == 1 ? @tr("Выбранные программы работают с вашим обычным IP: например, Steam и игры, торрент-клиенты, рабочие программы.")
                         : @tr("Через VPN идут только выбранные программы, всё остальное — напрямую.");
                     font-size: Theme.fs-small;
@@ -2982,17 +3688,17 @@ component RoutingPage inherits Rectangle {
                 }
             }
 
-            if root.warnings != "": Text {
+            if !root.advanced && root.warnings != "": Text {
                 text: root.warnings;
                 font-size: Theme.fs-small;
                 color: Theme.warn;
                 wrap: word-wrap;
             }
 
-            SectionLabel {
+            if !root.advanced: SectionLabel {
                 text: @tr("БАЗЫ");
             }
-            SettingsCard {
+            if !root.advanced || root.section == 3: SettingsCard {
                 HorizontalLayout {
                     spacing: 12px;
                     VerticalLayout {
@@ -3023,7 +3729,7 @@ component RoutingPage inherits Rectangle {
                     }
                 }
             }
-            SettingsCard {
+            if !root.advanced || root.section == 3: SettingsCard {
                 TextField {
                     text <=> root.geo-search-query;
                     placeholder: @tr("Поиск в geoip.dat и geosite.dat");
@@ -3033,6 +3739,12 @@ component RoutingPage inherits Rectangle {
                 }
                 if root.geo-search-status != "": Text {
                     text: root.geo-search-status;
+                    font-size: Theme.fs-small;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+                if root.advanced && root.geo-results.length > 0: Text {
+                    text: @tr("Нажмите «+», чтобы создать правило для всей группы GeoSite или GeoIP.");
                     font-size: Theme.fs-small;
                     color: Theme.muted;
                     wrap: word-wrap;
@@ -3047,9 +3759,18 @@ component RoutingPage inherits Rectangle {
                         content-width: self.visible-width;
                         for row in root.geo-results: Rectangle {
                             height: 52px;
+                            if root.advanced: IconButton {
+                                x: parent.width - self.width - 8px;
+                                icon: Icons.add;
+                                tint: Theme.accent;
+                                accessible-role: button;
+                                accessible-label: @tr("Добавить правило для {}", row.source + ":" + row.tag);
+                                accessible-action-default => { root.add-geo-rule(row); }
+                                clicked => { root.add-geo-rule(row); }
+                            }
                             VerticalLayout {
                                 x: 12px;
-                                width: parent.width - 24px;
+                                width: parent.width - (root.advanced ? 56px : 24px);
                                 height: parent.height;
                                 alignment: center;
                                 spacing: 2px;
@@ -3557,10 +4278,23 @@ export component AppWindow inherits Window {
     in-out property <string> routing-warnings <=> routing-page.warnings;
     callback routing-changed <=> routing-page.changed;
     callback routing-game-toggled <=> routing-page.game-toggled;
-    callback routing-rule-edited <=> routing-page.rule-edited;
+    in property <[string]> routing-rule-types;
+    // -2 closed, -1 new, otherwise the original profile position.
+    in-out property <int> routing-edit-index: -2;
+    pure callback routing-filter-rules <=> routing-page.filter-rules;
+    pure callback routing-rule-help(int) -> RuleHelp;
+    pure callback routing-change-kind(RuleDraft, int) -> RuleDraft;
+    pure callback routing-rule-error(RuleDraft) -> string;
+    callback routing-save-rule(int, RuleDraft, bool);
+    callback routing-toggle-rule <=> routing-page.toggle-rule;
     callback routing-rule-moved <=> routing-page.rule-moved;
     callback routing-rule-removed <=> routing-page.rule-removed;
-    callback routing-add-rule <=> routing-page.add-rule;
+    property <RuleDraft> rule-template;
+    pure callback routing-new-rule(string, string) -> RuleDraft;
+    public function routing-add-rule() {
+        root.rule-template = root.routing-new-rule("", "");
+        root.routing-edit-index = -1;
+    }
     callback routing-add-profile <=> routing-page.add-profile;
     callback routing-remove-profile <=> routing-page.remove-profile;
     callback routing-select-profile <=> routing-page.select-profile;
@@ -3936,7 +4670,7 @@ export component AppWindow inherits Window {
     forward-focus: shortcuts;
     shortcuts := FocusScope {
         key-pressed(e) => {
-            if root.adding || root.consent-open || root.report-open || root.editor-open || root.helper-dialog || root.tailscale-dialog || root.ident-open || root.qr-open {
+            if root.adding || root.consent-open || root.report-open || root.editor-open || root.helper-dialog || root.tailscale-dialog || root.ident-open || root.qr-open || root.routing-edit-index >= -1 {
                 return reject;
             }
             if e.text == Key.Return && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.meta {
@@ -4713,6 +5447,17 @@ export component AppWindow inherits Window {
             horizontal-stretch: 68;
             routing-page := RoutingPage {
                 visible: root.routing-open && !root.editor-open;
+                edit-rule(i) => {
+                    if i < 0 { root.routing-add-rule(); }
+                    else { root.routing-edit-index = i; }
+                }
+                add-geo-rule(match) => {
+                    root.rule-template = root.routing-new-rule(match.source, match.tag);
+                    root.routing-edit-index = -1;
+                }
+                changed visible => {
+                    if !self.visible { root.routing-edit-index = -2; }
+                }
             }
             settings-page := SettingsPage {
                 visible: root.settings-open && !root.editor-open;
@@ -5392,6 +6137,26 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    // A separate draft keeps typing (including invalid partial input) local.
+    if root.routing-edit-index >= -1: RuleDialog {
+        index: root.routing-edit-index;
+        initial: root.routing-edit-index >= 0 ? root.routing-rules[root.routing-edit-index].draft : root.rule-template;
+        types: root.routing-rule-types;
+        has-rules: root.routing-rules.length > 0;
+        help(kind) => { root.routing-rule-help(kind) }
+        change-kind(draft, kind) => { root.routing-change-kind(draft, kind) }
+        error(draft) => { root.routing-rule-error(draft) }
+        save(draft, first) => {
+            let index = root.routing-edit-index;
+            root.routing-edit-index = -2;
+            root.routing-save-rule(index, draft, first);
+            if index < 0 {
+                routing-page.rule-added(first);
+            }
+        }
+        cancel => { root.routing-edit-index = -2; }
     }
 
     // ── Running applications picker ─────────────────────────────

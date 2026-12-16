@@ -1,7 +1,7 @@
 //! The "Маршрутизация" page: simple switches, advanced profiles, geo databases.
 //!
-//! Every edit is saved at once (debounced); if connected, the connection is
-//! restarted a moment later, because the rules live in xray's config.
+//! Only committed rule changes reach the profile. Saves and live updates to
+//! Xray are debounced together with other routing settings.
 
 use crate::i18n::tr;
 use std::rc::Rc;
@@ -15,10 +15,9 @@ use duoray_core::routing::{
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
-use crate::{AppWindow, ConnState, GameRow, GeoRow, RuleRow, Shared, connection, save};
+use crate::{AppWindow, ConnState, GameRow, GeoRow, RuleRow, Shared, connection, routing_rules, save};
 
 const STRATEGY_PANEL: &str = crate::i18n::n("Как в подписке");
-const NETWORKS: [&str; 3] = ["", "tcp", "udp"];
 const GEO_SEARCH_LIMIT: usize = 100;
 
 /// Geo files read once and kept while unchanged: a search per keystroke
@@ -72,6 +71,7 @@ pub fn geo_dir(app: &Shared) -> GeoDir {
 
 /// Fills the page from the settings.
 pub fn load(ui: &AppWindow, s: &RoutingSettings) {
+    ui.set_routing_rule_types(routing_rules::names());
     ui.set_routing_advanced(s.advanced);
     ui.set_routing_lan(s.simple.lan_direct);
     ui.set_routing_ru(s.simple.ru_direct);
@@ -102,7 +102,7 @@ fn load_apps(ui: &AppWindow, s: &RoutingSettings) {
 fn load_profile(ui: &AppWindow, s: &RoutingSettings) {
     let names: Vec<slint::SharedString> = s.profiles.iter().map(|p| p.name.as_str().into()).collect();
     ui.set_routing_profiles(ModelRc::new(VecModel::from(names)));
-    let index = s.active_profile.min(s.profiles.len().saturating_sub(1));
+    let index = if s.active_profile < s.profiles.len() { s.active_profile } else { 0 };
     ui.set_routing_profile_index(index as i32);
     let p = s.profile().cloned().unwrap_or_default();
     ui.set_routing_profile_name(p.name.as_str().into());
@@ -111,30 +111,12 @@ fn load_profile(ui: &AppWindow, s: &RoutingSettings) {
     ui.set_routing_domain_strategy(
         if p.domain_strategy.is_empty() { crate::i18n::tr(STRATEGY_PANEL) } else { p.domain_strategy.as_str() }.into(),
     );
-    let rules: Vec<RuleRow> = p.rules.iter().map(rule_row).collect();
-    ui.set_routing_rules(ModelRc::new(VecModel::from(rules)));
+    load_rules(ui, &p.rules);
 }
 
-fn rule_row(r: &RouteRule) -> RuleRow {
-    RuleRow {
-        enabled: r.enabled,
-        action: Action::ALL.iter().position(|a| *a == r.action).unwrap_or(0) as i32,
-        domains: r.domains.as_str().into(),
-        ips: r.ips.as_str().into(),
-        ports: r.ports.as_str().into(),
-        network: NETWORKS.iter().position(|n| *n == r.network).unwrap_or(0) as i32,
-    }
-}
-
-fn rule_of(row: &RuleRow) -> RouteRule {
-    RouteRule {
-        enabled: row.enabled,
-        action: Action::ALL.get(row.action as usize).copied().unwrap_or_default(),
-        domains: row.domains.to_string(),
-        ips: row.ips.to_string(),
-        ports: row.ports.to_string(),
-        network: NETWORKS.get(row.network as usize).copied().unwrap_or_default().to_string(),
-    }
+fn load_rules(ui: &AppWindow, rules: &[RouteRule]) {
+    let rows: Vec<RuleRow> = rules.iter().enumerate().map(|(i, r)| routing_rules::row(i, r)).collect();
+    ui.set_routing_rules(ModelRc::new(VecModel::from(rows)));
 }
 
 /// Reads the switches and the profile fields (not the rule list, which is
@@ -146,11 +128,7 @@ fn read_fields(ui: &AppWindow, s: &mut RoutingSettings) {
     s.simple.whitelist_direct = ui.get_routing_whitelist();
     s.simple.custom_direct = ui.get_routing_custom_direct().to_string();
     s.apps.mode = APP_MODES.get(ui.get_routing_app_mode() as usize).copied().unwrap_or_default();
-    if s.profiles.is_empty() {
-        s.profiles.push(RouteProfile::default());
-    }
-    let i = s.active_profile.min(s.profiles.len() - 1);
-    let p = &mut s.profiles[i];
+    let p = active_profile(s);
     let name = ui.get_routing_profile_name().trim().to_string();
     if !name.is_empty() {
         p.name = name;
@@ -165,9 +143,10 @@ fn active_profile(s: &mut RoutingSettings) -> &mut RouteProfile {
     if s.profiles.is_empty() {
         s.profiles.push(RouteProfile::default());
     }
-    let i = s.active_profile.min(s.profiles.len() - 1);
-    s.active_profile = i;
-    &mut s.profiles[i]
+    if s.active_profile >= s.profiles.len() {
+        s.active_profile = 0;
+    }
+    &mut s.profiles[s.active_profile]
 }
 
 fn filter_running(
@@ -257,66 +236,50 @@ pub fn install(ui: &AppWindow, app: &Shared) {
         }
     });
 
-    ui.on_routing_rule_edited({
+    ui.on_routing_filter_rules(routing_rules::filter);
+    ui.on_routing_rule_help(routing_rules::help);
+    ui.on_routing_new_rule(routing_rules::new_rule);
+    ui.on_routing_change_kind(routing_rules::change_kind);
+    ui.on_routing_rule_error(|draft| routing_rules::parse(&draft).err().unwrap_or_default().into());
+
+    let edit_rules = {
         let (ui_weak, app, committed) = (ui.as_weak(), app.clone(), committed.clone());
-        move |i, row| {
+        move |edit: &dyn Fn(&mut Vec<RouteRule>) -> bool| {
             let ui = ui_weak.unwrap();
             {
                 let mut st = app.lock().unwrap();
-                let p = active_profile(&mut st.store.settings.routing);
-                let Some(rule) = p.rules.get_mut(i as usize) else { return };
-                *rule = rule_of(&row);
-            }
-            // Update in place: rebuilding the model would steal the text focus.
-            let model = ui.get_routing_rules();
-            if model.row_data(i as usize).as_ref() != Some(&row) {
-                model.set_row_data(i as usize, row);
+                let rules = &mut active_profile(&mut st.store.settings.routing).rules;
+                if !edit(rules) {
+                    return;
+                }
+                load_rules(&ui, rules);
             }
             committed(&ui);
         }
-    });
-
-    let edit_rules = |ui: &AppWindow, app: &Shared, f: &dyn Fn(&mut Vec<RouteRule>)| {
-        let mut st = app.lock().unwrap();
-        let p = active_profile(&mut st.store.settings.routing);
-        f(&mut p.rules);
-        let rules: Vec<RuleRow> = p.rules.iter().map(rule_row).collect();
-        ui.set_routing_rules(ModelRc::new(VecModel::from(rules)));
     };
-
-    ui.on_routing_add_rule({
-        let (ui_weak, app, committed) = (ui.as_weak(), app.clone(), committed.clone());
-        move || {
-            let ui = ui_weak.unwrap();
-            edit_rules(&ui, &app, &|rules| rules.push(RouteRule::default()));
-            committed(&ui);
-        }
+    ui.on_routing_save_rule({
+        let edit_rules = edit_rules.clone();
+        move |index, draft, first| edit_rules(&|rules| routing_rules::save(rules, index, &draft, first))
+    });
+    ui.on_routing_toggle_rule({
+        let edit_rules = edit_rules.clone();
+        move |index| edit_rules(&|rules| {
+            let Some(rule) = rules.get_mut(index as usize) else { return false };
+            rule.enabled = !rule.enabled;
+            true
+        })
     });
     ui.on_routing_rule_removed({
-        let (ui_weak, app, committed) = (ui.as_weak(), app.clone(), committed.clone());
-        move |i| {
-            let ui = ui_weak.unwrap();
-            edit_rules(&ui, &app, &|rules| {
-                if (i as usize) < rules.len() {
-                    rules.remove(i as usize);
-                }
-            });
-            committed(&ui);
-        }
+        let edit_rules = edit_rules.clone();
+        move |index| edit_rules(&|rules| {
+            if index as usize >= rules.len() {
+                return false;
+            }
+            rules.remove(index as usize);
+            true
+        })
     });
-    ui.on_routing_rule_moved({
-        let (ui_weak, app, committed) = (ui.as_weak(), app.clone(), committed.clone());
-        move |i, delta| {
-            let ui = ui_weak.unwrap();
-            edit_rules(&ui, &app, &|rules| {
-                let j = i + delta;
-                if i >= 0 && j >= 0 && (i as usize) < rules.len() && (j as usize) < rules.len() {
-                    rules.swap(i as usize, j as usize);
-                }
-            });
-            committed(&ui);
-        }
-    });
+    ui.on_routing_rule_moved(move |from, to| edit_rules(&|rules| routing_rules::move_rule(rules, from, to)));
 
     ui.on_routing_add_profile({
         let (ui_weak, app, committed) = (ui.as_weak(), app.clone(), committed.clone());
@@ -341,7 +304,7 @@ pub fn install(ui: &AppWindow, app: &Shared) {
                 let mut st = app.lock().unwrap();
                 let r = &mut st.store.settings.routing;
                 if r.profiles.len() > 1 {
-                    let i = r.active_profile.min(r.profiles.len() - 1);
+                    let i = if r.active_profile < r.profiles.len() { r.active_profile } else { 0 };
                     r.profiles.remove(i);
                     r.active_profile = i.saturating_sub(1);
                 }
