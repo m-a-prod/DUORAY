@@ -86,8 +86,7 @@ pub struct Settings {
     pub favorites: Vec<String>,
     /// The window asks for this PIN at start and when opened from the tray.
     pub pin_lock: Option<crate::pin::PinLock>,
-    /// «Матовое стекло»: a translucent window, blurred behind where the
-    /// system can (takes effect at the next start).
+    /// Liquid Glass sidebar on Mac, translucent window on Linux (next start).
     pub glass: bool,
     /// How opaque the glass is, percent.
     pub glass_opacity: u32,

@@ -27,6 +27,8 @@ mod emoji;
 mod exit;
 mod helper;
 mod instance;
+#[cfg(target_os = "macos")]
+mod mac_window;
 mod ping;
 mod qr;
 mod netcheck;
@@ -338,10 +340,12 @@ fn main() -> anyhow::Result<()> {
     // «Матовое стекло» takes a transparent window and a renderer that draws
     // alpha: OpenGL (FemtoVG), as the software one cannot. Read before the
     // window exists, so switching it takes a restart. Linux only: on Windows
-    // neither renderer gives DWM an alpha channel, so acrylic never showed,
-    // and on macOS the vibrancy view under the OpenGL surface broke drawing.
+    // neither renderer gives DWM an alpha channel, so acrylic never showed.
+    // The Mac sidebar uses its own AppKit material in mac_window.
     let glass = cfg!(target_os = "linux") && Store::load(&path).is_ok_and(|s| s.settings.glass);
     GLASS.store(glass, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    mac_window::select_backend()?;
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let selector = slint::BackendSelector::new().with_winit_window_attributes_hook(move |a| {
@@ -416,6 +420,8 @@ fn main() -> anyhow::Result<()> {
     let device = Arc::new(Device::detect());
 
     let ui = AppWindow::new()?;
+    #[cfg(target_os = "macos")]
+    mac_window::install(&ui);
     // After the first component: Slint's bundled translations exist from then.
     i18n::set(i18n::english_for(&app.lock().unwrap().store.settings.language));
 
@@ -1705,6 +1711,8 @@ fn own_exe() -> std::io::Result<PathBuf> {
 fn show_window(ui: &AppWindow) {
     use slint::winit_030::WinitWindowAccessor;
     let _ = ui.show();
+    #[cfg(target_os = "macos")]
+    mac_window::shown(ui);
     // Started hidden at login, Slint still creates the window, unmapped. On
     // Wayland an unmapped window cannot be shown later (winit's set_visible
     // does nothing there), so the window never came up, from the tray or a
@@ -3431,6 +3439,8 @@ fn apply_appearance(ui: &AppWindow, s: &duoray_core::store::Settings) {
         g.set_c_outline(p.outline.map_or(slint::Color::from_argb_u8(0, 0, 0, 0), c));
     }
     ui.global::<Theme>().set_text_scale(s.text_scale.clamp(80, 150) as f32 / 100.0);
+    #[cfg(target_os = "macos")]
+    ui.set_glass_enabled(s.glass);
     let glass = GLASS.load(std::sync::atomic::Ordering::Relaxed) && s.glass;
     ui.global::<Theme>().set_glass(if glass { s.glass_opacity.clamp(30, 100) as f32 / 100.0 } else { 1.0 });
     ui.set_font_family(s.font.clone().into());

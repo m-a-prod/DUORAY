@@ -12,6 +12,22 @@ fn main() {
     slint_build::compile_with_config("ui/app.slint", config).expect("slint build failed");
     embed_flags();
     embed_build_id();
+    #[cfg(target_os = "macos")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/mac_window.m");
+        // cc otherwise targets the local SDK and links newer AppKit classes
+        // unconditionally, even when the Rust binary supports older systems.
+        println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+        let min = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| {
+            if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") { "11.0" } else { "10.12" }.into()
+        });
+        cc::Build::new()
+            .env("MACOSX_DEPLOYMENT_TARGET", min)
+            .file("src/mac_window.m")
+            .flag("-fobjc-arc")
+            .compile("duoray_window");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_icon();
     }

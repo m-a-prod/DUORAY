@@ -1308,6 +1308,7 @@ version = "0.5.3"
 dependencies = [
  "anyhow",
  "arboard",
+ "cc",
  "chrono",
  "directories",
  "duoray-core",

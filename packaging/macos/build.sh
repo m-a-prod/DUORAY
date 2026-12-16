@@ -51,16 +51,29 @@ install -m 644 "$WORK/xray/LICENSE" "$APP/Contents/Resources/LICENSE-xray.txt"
 install -m 644 ../DUOTUN/netstack/LICENSES.txt "$APP/Contents/Resources/LICENSE-netstack.txt"
 install -m 644 LICENSE LICENSE-EXCEPTION.md THIRD-PARTY-NOTICES.md THIRD-PARTY-CRATES.txt "$APP/Contents/Resources/"
 
-# Icon: an iconset from the 256 px PNG.
+# Reuse the two paths and their original placement at every resolution.
+# On macOS 26, a solid rounded tile acquires an extra bevel on the grey D.
+# A subtle gradient keeps the mark flat in Finder and the Dock.
 ICONSET=$WORK/duoray.iconset
 mkdir -p "$ICONSET"
-for s in 16 32 64 128 256 512; do
-    sips -z $s $s crates/duoray-gui/assets/duoray-256.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+MARK=$(xmllint --xpath '/*[local-name()="svg"]/*[local-name()="g"]' crates/duoray-gui/ui/assets/duoray-icon.svg)
+cat > "$WORK/duoray.svg" <<EOF
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="background" x2="100%" y2="100%">
+      <stop offset="0" stop-color="#302d37"/>
+      <stop offset="1" stop-color="#1c1923"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#background)"/>
+  $MARK
+</svg>
+EOF
+for s in 16 32 128 256 512; do
+    retina=$((s * 2))
+    sips -s format png -z "$s" "$s" "$WORK/duoray.svg" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+    sips -s format png -z "$retina" "$retina" "$WORK/duoray.svg" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
-for s in 16 32 128 256; do
-    cp "$ICONSET/icon_$((s * 2))x$((s * 2)).png" "$ICONSET/icon_${s}x${s}@2x.png"
-done
-rm -f "$ICONSET/icon_64x64.png"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/duoray.icns"
 
 cat > "$APP/Contents/Info.plist" <<EOF

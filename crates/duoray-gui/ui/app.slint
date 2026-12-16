@@ -1330,8 +1330,9 @@ component SettingsPage inherits Rectangle {
     in-out property <bool> glass-enabled;
     in-out property <float> glass-opacity: 75;
     in property <bool> glass-active;
-    // «Матовое стекло» works on Linux only; elsewhere the setting is hidden.
+    // Linux can blur the entire window. macOS can add a native sidebar.
     in property <bool> glass-supported;
+    in property <bool> mac-glass-available;
     callback restart-app();
     callback pin-toggle();
     callback pin-change();
@@ -1754,6 +1755,13 @@ component SettingsPage inherits Rectangle {
                         toggled => {
                             root.changed();
                         }
+                    }
+                    if root.mac-glass-available: Divider { }
+                    if root.mac-glass-available: ToggleRow {
+                        title: @tr("Стеклянная боковая панель");
+                        description: @tr("Эффект Liquid Glass для панели с подписками.");
+                        checked <=> root.glass-enabled;
+                        toggled => { root.changed(); }
                     }
                     if root.glass-supported: Divider { }
                     if root.glass-supported: ToggleRow {
@@ -3485,7 +3493,20 @@ export component AppWindow inherits Window {
     preferred-height: 700px;
     min-width: 780px;
     min-height: 500px;
-    background: Theme.glassy ? Theme.bg.with-alpha(Theme.glass) : Theme.bg;
+    // Keep the Mac title bar inside the window and the logo below its buttons.
+    in property <bool> mac-frame;
+    in property <bool> mac-glass-available <=> settings-page.mac-glass-available;
+    out property <length> mac-inset: root.mac-glass-available && root.glass-enabled ? 8px : 0px;
+    out property <length> mac-title-height: 50px;
+    out property <length> mac-sidebar-width: sidebar.width;
+    callback mac-layout-changed();
+    changed mac-inset => { root.mac-layout-changed(); }
+    changed mac-sidebar-width => { if root.mac-frame { root.mac-layout-changed(); } }
+    property <brush> mac-background: Theme.bg;
+    changed mac-background => { if root.mac-frame { root.mac-layout-changed(); } }
+    // Keep the backing surface stable when the sidebar is toggled. Changing
+    // window transparency at runtime makes winit clear the AppKit background.
+    background: root.mac-glass-available ? transparent : Theme.glassy ? Theme.bg.with-alpha(Theme.glass) : Theme.bg;
     default-font-size: Theme.fs-body;
     default-font-family: root.font-family;
 
@@ -3680,6 +3701,7 @@ export component AppWindow inherits Window {
     in property <int> theme-mode: 1;
     changed theme-mode => {
         root.apply-theme();
+        if root.mac-frame { root.mac-layout-changed(); }
     }
     init => {
         root.apply-theme();
@@ -3962,180 +3984,187 @@ export component AppWindow inherits Window {
                 preferred-width: self.min-width;
                 max-width: 380px;
                 horizontal-stretch: 32;
-                background: Theme.glassy ? Theme.card.with-alpha(0.45) : Theme.card;
-                // Edge line, for themes with an outline.
-                Rectangle {
+                background: root.mac-inset > 0px ? transparent : Theme.glassy ? Theme.card.with-alpha(0.45) : Theme.card;
+                if root.mac-inset == 0px: Rectangle {
                     x: parent.width - 1px;
                     width: 1px;
                     background: Theme.outline;
                 }
                 property <bool> compact: self.height < 600px;
-                property <length> inset: 18px;
+                property <length> inset: 18px - root.mac-inset;
                 property <length> edge: compact ? 8px : inset;
+                property <length> header-top: root.mac-frame ? root.mac-title-height : edge;
                 property <length> gap: compact ? 6px : 14px;
                 property <length> row-padding: compact ? 6px : 12px;
                 property <length> action-inset: 8px;
                 // Leave one caption line below navigation on a full-height window.
                 property <length> footer: compact ? 0px : gap + 15px * Theme.text-scale;
-                property <length> available: max(0px, min(controls.y, status-area.y) - edge - gap);
+                property <length> available: max(0px, min(controls.y, status-area.y) - header-top - gap);
                 property <length> header-height: sidebar-header.preferred-height + gap;
                 // Only let the header scroll away if pinning it would leave
                 // less than a row for the list in a short window.
                 property <bool> pin-header: available >= header-height + 80px * Theme.text-scale;
-                sidebar-header := VerticalLayout {
-                    x: parent.inset;
-                    y: parent.edge + (parent.pin-header ? 0px : subscriptions.offset);
+                // Clip scrolling controls before they enter the Mac title bar.
+                Rectangle {
+                    x: controls.x;
+                    y: sidebar.header-top;
                     width: controls.width;
-                    height: self.preferred-height;
-                    spacing: parent.gap;
+                    height: min(sidebar.available, sidebar-header.preferred-height);
+                    clip: root.mac-frame;
                     z: 1;
-
-                    Rectangle {
-                        height: brand-symbol.height + (sidebar.compact ? 8px : 12px);
-                        background: transparent;
-                        // Grey while off, powder pink when connected (as in the
-                        // tray). Both stacked so the change cross-fades.
-                        brand-symbol := Image {
-                            source: @image-url("assets/logo-off.svg");
-                            height: 26px * Theme.text-scale;
-                            width: self.height * 206 / 169;
-                            x: 0;
-                            y: 4px;
-                            image-fit: contain;
-                            opacity: root.conn-state == "connected" ? 0 : 1;
-                            animate opacity { duration: 300ms; }
-                        }
-                        Image {
-                            // The powder pink fades into a light background.
-                            source: Theme.light ? @image-url("assets/logo-on-light.svg") : @image-url("assets/logo-on.svg");
-                            height: brand-symbol.height;
-                            width: brand-symbol.width;
-                            x: brand-symbol.x;
-                            y: brand-symbol.y;
-                            image-fit: contain;
-                            opacity: 1 - brand-symbol.opacity;
-                        }
-                        brand-wordmark := Text {
-                            x: brand-symbol.width + 12px;
-                            y: brand-symbol.y + brand-symbol.height / 2
-                                - (self.font-metrics.ascent - self.font-metrics.cap-height / 2);
-                            width: parent.width - self.x;
-                            height: self.preferred-height;
-                            text: "DUORAY";
-                            font-size: 19px * Theme.text-scale;
-                            font-weight: 700;
-                            letter-spacing: 0.8px;
-                            color: Theme.fg;
-                            vertical-alignment: top;
-                            overflow: elide;
-                        }
-                    }
-    
-                    // Keep the subscription list in place when the first
-                    // manual server is added or the last one is removed.
-                    Rectangle {
-                        height: manual-layout.preferred-height;
-                        border-radius: Theme.radius;
-                        background: root.manual-selected ? Theme.selection
-                            : manual-touch.has-hover ? Theme.tonal : transparent;
-                        animate background { duration: 140ms; easing: ease-out; }
-                        manual-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.settings-open = false;
-                                root.routing-open = false;
-                                root.editor-open = false;
-                                root.select-manual();
+                    sidebar-header := VerticalLayout {
+                        x: 0px;
+                        y: sidebar.pin-header ? 0px : subscriptions.offset;
+                        width: parent.width;
+                        height: self.preferred-height;
+                        spacing: sidebar.gap;
+                        Rectangle {
+                            height: brand-symbol.height + (sidebar.compact ? 8px : 12px);
+                            background: transparent;
+                            // Grey while off, powder pink when connected (as in the
+                            // tray). Both stacked so the change cross-fades.
+                            brand-symbol := Image {
+                                source: @image-url("assets/logo-off.svg");
+                                height: 26px * Theme.text-scale;
+                                width: self.height * 206 / 169;
+                                x: 0;
+                                y: 4px;
+                                image-fit: contain;
+                                opacity: root.conn-state == "connected" ? 0 : 1;
+                                animate opacity { duration: 300ms; }
                             }
-                        }
-                        manual-layout := VerticalLayout {
-                            padding: 12px;
-                            padding-top: sidebar.row-padding;
-                            padding-bottom: sidebar.row-padding;
-                            padding-right: 48px;
-                            spacing: 5px;
-                            Text {
-                                text: @tr("Мои серверы");
-                                font-size: Theme.fs-title;
+                            Image {
+                                // The powder pink fades into a light background.
+                                source: Theme.light ? @image-url("assets/logo-on-light.svg") : @image-url("assets/logo-on.svg");
+                                height: brand-symbol.height;
+                                width: brand-symbol.width;
+                                x: brand-symbol.x;
+                                y: brand-symbol.y;
+                                image-fit: contain;
+                                opacity: 1 - brand-symbol.opacity;
+                            }
+                            brand-wordmark := Text {
+                                x: brand-symbol.width + 12px;
+                                y: brand-symbol.y + brand-symbol.height / 2
+                                    - (self.font-metrics.ascent - self.font-metrics.cap-height / 2);
+                                width: parent.width - self.x;
+                                height: self.preferred-height;
+                                text: "DUORAY";
+                                font-size: 19px * Theme.text-scale;
                                 font-weight: 700;
-                                color: root.manual-selected ? Theme.selected-fg : Theme.fg;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: root.manual-meta;
-                                font-size: Theme.fs-caption;
-                                color: root.manual-selected ? Theme.selected-fg : Theme.muted;
+                                letter-spacing: 0.8px;
+                                color: Theme.fg;
+                                vertical-alignment: top;
                                 overflow: elide;
                             }
                         }
-                        IconButton {
-                            x: parent.width - self.width - sidebar.action-inset;
-                            y: (parent.height - self.height) / 2;
-                            icon: Icons.add;
-                            tint: root.manual-selected ? Theme.selected-fg : Theme.accent;
-                            accessible-role: button;
-                            accessible-label: @tr("Добавить");
-                            accessible-action-default => { self.clicked(); }
-                            clicked => {
-                                root.settings-open = false;
-                                root.routing-open = false;
-                                root.editor-open = false;
-                                root.add-error = "";
-                                root.adding = true;
-                            }
-                        }
-                    }
-    
-                    HorizontalLayout {
-                        padding-right: sidebar.action-inset;
-                        SectionLabel {
-                            text: @tr("ПОДПИСКИ");
-                            horizontal-stretch: 1;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                icon: Icons.add;
-                                tint: Theme.accent;
+
+                        // Keep the subscription list in place when the first
+                        // manual server is added or the last one is removed.
+                        Rectangle {
+                            height: manual-layout.preferred-height;
+                            border-radius: Theme.radius;
+                            background: root.manual-selected ? Theme.selection
+                                : manual-touch.has-hover ? Theme.tonal : transparent;
+                            animate background { duration: 140ms; easing: ease-out; }
+                            manual-touch := TouchArea {
+                                mouse-cursor: pointer;
                                 clicked => {
-                                    add-menu.show();
+                                    root.settings-open = false;
+                                    root.routing-open = false;
+                                    root.editor-open = false;
+                                    root.select-manual();
                                 }
                             }
-                            add-menu := PopupWindow {
-                                width: 212px * Theme.text-scale;
-                                x: 32px - self.width;
-                                y: 36px;
-                                close-policy: close-on-click-outside;
-                                Rectangle {
-                                    background: Theme.bg;
-                                    border-radius: 10px;
-                                    border-width: 1px;
-                                    border-color: Theme.line;
-                                    drop-shadow-blur: 20px;
-                                    drop-shadow-offset-y: 6px;
-                                    drop-shadow-color: Theme.shadow;
-                                    VerticalLayout {
-                                        padding: 6px;
-                                        spacing: 2px;
-                                        MenuItem {
-                                            text: @tr("Из буфера обмена");
-                                            clicked => {
-                                                add-menu.close();
-                                                root.settings-open = false;
-                                                root.routing-open = false;
-                                root.editor-open = false;
-                                                root.add-from-clipboard();
+                            manual-layout := VerticalLayout {
+                                padding: 12px;
+                                padding-top: sidebar.row-padding;
+                                padding-bottom: sidebar.row-padding;
+                                padding-right: 48px;
+                                spacing: 5px;
+                                Text {
+                                    text: @tr("Мои серверы");
+                                    font-size: Theme.fs-title;
+                                    font-weight: 700;
+                                    color: root.manual-selected ? Theme.selected-fg : Theme.fg;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: root.manual-meta;
+                                    font-size: Theme.fs-caption;
+                                    color: root.manual-selected ? Theme.selected-fg : Theme.muted;
+                                    overflow: elide;
+                                }
+                            }
+                            IconButton {
+                                x: parent.width - self.width - sidebar.action-inset;
+                                y: (parent.height - self.height) / 2;
+                                icon: Icons.add;
+                                tint: root.manual-selected ? Theme.selected-fg : Theme.accent;
+                                accessible-role: button;
+                                accessible-label: @tr("Добавить");
+                                accessible-action-default => { self.clicked(); }
+                                clicked => {
+                                    root.settings-open = false;
+                                    root.routing-open = false;
+                                    root.editor-open = false;
+                                    root.add-error = "";
+                                    root.adding = true;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-right: sidebar.action-inset;
+                            SectionLabel {
+                                text: @tr("ПОДПИСКИ");
+                                horizontal-stretch: 1;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    icon: Icons.add;
+                                    tint: Theme.accent;
+                                    clicked => {
+                                        add-menu.show();
+                                    }
+                                }
+                                add-menu := PopupWindow {
+                                    width: 212px * Theme.text-scale;
+                                    x: 32px - self.width;
+                                    y: 36px;
+                                    close-policy: close-on-click-outside;
+                                    Rectangle {
+                                        background: Theme.bg;
+                                        border-radius: 10px;
+                                        border-width: 1px;
+                                        border-color: Theme.line;
+                                        drop-shadow-blur: 20px;
+                                        drop-shadow-offset-y: 6px;
+                                        drop-shadow-color: Theme.shadow;
+                                        VerticalLayout {
+                                            padding: 6px;
+                                            spacing: 2px;
+                                            MenuItem {
+                                                text: @tr("Из буфера обмена");
+                                                clicked => {
+                                                    add-menu.close();
+                                                    root.settings-open = false;
+                                                    root.routing-open = false;
+                                    root.editor-open = false;
+                                                    root.add-from-clipboard();
+                                                }
                                             }
-                                        }
-                                        MenuItem {
-                                            text: @tr("Ввести вручную");
-                                            clicked => {
-                                                add-menu.close();
-                                                root.settings-open = false;
-                                                root.routing-open = false;
-                                root.editor-open = false;
-                                                root.add-error = "";
-                                                root.adding = true;
+                                            MenuItem {
+                                                text: @tr("Ввести вручную");
+                                                clicked => {
+                                                    add-menu.close();
+                                                    root.settings-open = false;
+                                                    root.routing-open = false;
+                                    root.editor-open = false;
+                                                    root.add-error = "";
+                                                    root.adding = true;
+                                                }
                                             }
                                         }
                                     }
@@ -4147,10 +4176,10 @@ export component AppWindow inherits Window {
                 subscriptions := SidebarScroll {
                     gap: parent.gap;
                     gutter: parent.inset;
-                    x: parent.inset;
+                    x: controls.x;
                     width: parent.width - self.x;
-                    y: parent.edge + (parent.pin-header ? parent.header-height : 0px);
-                    height: parent.available - (self.y - parent.edge);
+                    y: parent.header-top + (parent.pin-header ? parent.header-height : 0px);
+                    height: parent.available - (self.y - parent.header-top);
                     header-space: parent.pin-header ? 0px : parent.header-height;
                     if root.subs.length == 0 && !root.has-manual: Text {
                         text: @tr("Пока пусто. Добавьте ссылку на подписку или сервер.");
@@ -4448,10 +4477,10 @@ export component AppWindow inherits Window {
                     }
                 }
                 controls := VerticalLayout {
-                    x: parent.inset;
-                    width: parent.width - 2 * parent.inset;
+                    x: parent.inset + root.mac-inset;
+                    width: parent.width - self.x - parent.inset;
                     height: self.preferred-height;
-                    y: parent.height - self.height - parent.edge - parent.footer;
+                    y: parent.height - self.height - parent.edge - parent.footer - root.mac-inset;
                     spacing: parent.gap;
 
                     // Connection card

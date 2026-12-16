@@ -1764,3 +1764,9 @@ msgstr "TUN stack"
 
 msgid "Выбор применится при следующем подключении."
 msgstr "Takes effect the next time you connect."
+
+msgid "Стеклянная боковая панель"
+msgstr "Glass sidebar"
+
+msgid "Эффект Liquid Glass для панели с подписками."
+msgstr "Apply Liquid Glass to the subscriptions sidebar."
