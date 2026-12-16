@@ -421,18 +421,13 @@ pub use install_impl::{install, uninstall};
 #[cfg(windows)]
 pub use crate::windows_helper::{install, uninstall};
 
-/// Human-readable helper state for the settings window.
-/// Whether a helper (of any version) answers.
-pub fn installed() -> bool {
-    !matches!(HelperSession::open(), Err(OpenError::Missing))
-}
-
-pub fn describe() -> String {
+/// Use a single handshake for both the settings buttons and the status text.
+pub fn describe() -> (bool, String) {
     match HelperSession::open() {
-        Ok(s) => format!("Установлен, версия {}. Подключение не требует пароля администратора.", s.version),
-        Err(OpenError::Missing) => "Не установлен. Понадобится один раз при первом подключении.".into(),
-        Err(OpenError::Outdated(v)) => format!("Установлена устаревшая версия {v}, нужно переустановить."),
-        Err(OpenError::Other(e)) => format!("Ошибка: {e:#}"),
+        Ok(s) => (true, trf!("Установлена версия {v}. Для подключения пароль администратора не нужен.", v = s.version)),
+        Err(OpenError::Missing) => (false, tr("Не установлен. Для подключения через TUN нужен помощник.").into()),
+        Err(OpenError::Outdated(v)) => (true, trf!("Версия {v} устарела. Нажмите «Переустановить».", v = v)),
+        Err(OpenError::Other(e)) => (true, trf!("Не удалось проверить помощник. {error}", error = format!("{e:#}"))),
     }
 }
 

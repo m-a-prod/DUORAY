@@ -1973,3 +1973,18 @@ msgstr "Check the IP or subnet “{s}”."
 
 msgid "Проверьте метку «{s}»."
 msgstr "Check the tag “{s}”."
+
+msgid "Установлена версия {v}. Для подключения пароль администратора не нужен."
+msgstr "Version {v} installed. No administrator password is needed to connect."
+
+msgid "Не установлен. Для подключения через TUN нужен помощник."
+msgstr "Not installed. TUN connections require the helper."
+
+msgid "Версия {v} устарела. Нажмите «Переустановить»."
+msgstr "Version {v} is out of date. Click “Reinstall”."
+
+msgid "Не удалось проверить помощник. {error}"
+msgstr "Couldn’t check the helper. {error}"
+
+msgid "Проверяем версию…"
+msgstr "Checking version…"

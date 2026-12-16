@@ -427,10 +427,6 @@ fn main() -> anyhow::Result<()> {
     // After the first component: Slint's bundled translations exist from then.
     i18n::set(i18n::english_for(&app.lock().unwrap().store.settings.language));
 
-    ui.set_theme_swatches(ModelRc::new(VecModel::from(THEMES.iter().map(theme_swatch).collect::<Vec<_>>())));
-    ui.set_font_choices(ModelRc::new(VecModel::from(
-        std::iter::once(tr(SYSTEM_FONT)).chain(FONTS.iter().copied()).map(slint::SharedString::from).collect::<Vec<_>>(),
-    )));
     routing_ui::install(&ui, &app);
     editor_ui::install(&ui, &app);
     window_event_filter(&ui);
@@ -932,8 +928,7 @@ fn main() -> anyhow::Result<()> {
             let ui = ui_weak.unwrap();
             ui.set_duoray_ua(identity::DUORAY_USER_AGENT.into());
             ui.set_duoray_hwid(device.hwid.clone().into());
-            ui.set_settings_helper_status(helper::describe().into());
-            ui.set_settings_helper_installed(helper::installed());
+            refresh_helper(&ui, None);
             let st = app.lock().unwrap();
             load_happ(&ui, &st.store.settings.happ);
             load_ping(&ui, &st.store.settings.ping);
@@ -974,11 +969,7 @@ fn main() -> anyhow::Result<()> {
                 "en" => 2,
                 _ => 0,
             });
-            let theme = theme_of(&st.store.settings.theme).1;
-            ui.set_theme_choice(theme.into());
-            ui.set_font_choice(
-                if st.store.settings.font.is_empty() { tr(SYSTEM_FONT).to_string() } else { st.store.settings.font.clone() }.into(),
-            );
+            load_appearance_choices(&ui, &st.store.settings);
         }
     });
     // Settings save themselves: every edit restarts a short timer, so typing
@@ -1030,35 +1021,14 @@ fn main() -> anyhow::Result<()> {
             ui.invoke_settings_changed();
         }
     });
-    for uninstall in [false, true] {
+    ui.on_reinstall_helper({
         let ui_weak = ui.as_weak();
-        let handler = move || {
-            let ui = ui_weak.unwrap();
-            ui.set_settings_helper_busy(true);
-            ui.set_settings_helper_status(tr("Нужен пароль администратора…").into());
-            let ui_weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let result = if uninstall { helper::uninstall() } else { helper::install_and_wait() };
-                let _ = ui_weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_settings_helper_busy(false);
-                    ui.set_settings_helper_installed(helper::installed());
-                    let status = helper::describe();
-                    ui.set_settings_helper_status(
-                        match result {
-                            Ok(()) => status,
-                            Err(e) => format!("{e:#}. {status}"),
-                        }
-                        .into(),
-                    );
-                });
-            });
-        };
-        if uninstall {
-            ui.on_uninstall_helper(handler);
-        } else {
-            ui.on_reinstall_helper(handler);
-        }
-    }
+        move || refresh_helper(&ui_weak.unwrap(), Some(helper::install_and_wait))
+    });
+    ui.on_uninstall_helper({
+        let ui_weak = ui.as_weak();
+        move || refresh_helper(&ui_weak.unwrap(), Some(helper::uninstall))
+    });
     ui.on_reset_happ({
         let ui_weak = ui.as_weak();
         move || {
@@ -1367,8 +1337,8 @@ fn main() -> anyhow::Result<()> {
     }
 
     // Dev hook, README screenshot: with DUORAY_DEMO (and the store from
-    // `cargo run -p duoray-core --example demo_store`), one frame of the window
-    // as connected, nothing fetched or pinged, saved as <prefix>.demo.png.
+    // `cargo run -p duoray-core --example demo_store`), capture the connected
+    // window and the connection settings without starting a VPN or pinging.
     if let (Some(prefix), Some(_)) = (std::env::var_os("DUORAY_SNAPSHOT"), std::env::var_os("DUORAY_DEMO")) {
         let (ui_weak, prefix, app) = (ui.as_weak(), PathBuf::from(prefix), app.clone());
         ui.window().set_size(slint::LogicalSize::new(1290.0, 820.0));
@@ -1421,8 +1391,15 @@ fn main() -> anyhow::Result<()> {
             ui.set_conn_traffic(traffic.label().into());
             let ui_weak = ui.as_weak();
             slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
-                snapshot(ui_weak.unwrap().window(), &prefix.with_extension("demo.png"));
-                let _ = slint::quit_event_loop();
+                let ui = ui_weak.unwrap();
+                snapshot(ui.window(), &prefix.with_extension("demo.png"));
+                ui.invoke_open_settings();
+                ui.set_settings_open(true);
+                ui.set_settings_section(1);
+                slint::Timer::single_shot(std::time::Duration::from_millis(500), move || {
+                    snapshot(ui_weak.unwrap().window(), &prefix.with_extension("tun.png"));
+                    let _ = slint::quit_event_loop();
+                });
             });
         });
     } else if let Some(prefix) = std::env::var_os("DUORAY_SNAPSHOT") {
@@ -3265,6 +3242,32 @@ fn read_speed_settings(ui: &AppWindow, settings: &mut store::Settings) {
     settings.iperf_seconds = ui.get_iperf_seconds().parse().unwrap_or(0);
 }
 
+// Even Hello can block if the service is unresponsive. Keep the settings
+// window interactive, including while checking the result of an install.
+fn refresh_helper(ui: &AppWindow, action: Option<fn() -> anyhow::Result<()>>) {
+    if ui.get_settings_helper_busy() {
+        return;
+    }
+    ui.set_settings_helper_busy(true);
+    ui.set_settings_helper_status(
+        if action.is_some() { tr("Нужен пароль администратора…") } else { tr("Проверяем версию…") }.into(),
+    );
+    let ui_weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = action.map(|run| run()).transpose();
+        let (installed, status) = helper::describe();
+        let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+            ui.set_settings_helper_busy(false);
+            ui.set_settings_helper_installed(installed);
+            let status = match result {
+                Ok(_) => status,
+                Err(e) => format!("{e:#}. {status}"),
+            };
+            ui.set_settings_helper_status(status.into());
+        });
+    });
+}
+
 fn save_settings_from_ui(ui: &AppWindow, app: &Shared) {
     let mut st = app.lock().unwrap();
     st.store.settings.happ = read_happ(ui);
@@ -3309,16 +3312,19 @@ fn save_settings_from_ui(ui: &AppWindow, app: &Shared) {
     let theme = ui.get_theme_choice();
     st.store.settings.theme = THEMES.iter().find(|t| tr(t.1) == theme.as_str() || t.1 == theme.as_str()).map_or("dark", |t| t.0).to_string();
     st.store.settings.text_scale = ui.get_text_scale_choice().trim_end_matches('%').parse().unwrap_or(100);
+    // Read the labels in the old language before changing the translation.
+    let font = ui.get_font_choice().to_string();
+    st.store.settings.font = if font == SYSTEM_FONT || font == tr(SYSTEM_FONT) { String::new() } else { font };
     let language = ["", "ru", "en"].get(ui.get_language_index() as usize).copied().unwrap_or("");
     if st.store.settings.language != language {
         st.store.settings.language = language.into();
         // At once: the .slint strings switch by themselves, the ones made in
         // Rust on the render below.
         i18n::set(i18n::english_for(language));
+        load_appearance_choices(ui, &st.store.settings);
+        refresh_helper(ui, None);
         routing_ui::load(ui, &st.store.settings.routing);
     }
-    let font = ui.get_font_choice().to_string();
-    st.store.settings.font = if font == SYSTEM_FONT || font == tr(SYSTEM_FONT) { String::new() } else { font };
     apply_appearance(ui, &st.store.settings);
     save(&mut st);
     // The filter switch changes which servers the list shows.
@@ -3330,6 +3336,16 @@ fn save_settings_from_ui(ui: &AppWindow, app: &Shared) {
 }
 
 const SYSTEM_FONT: &str = n("Системный");
+
+fn load_appearance_choices(ui: &AppWindow, settings: &store::Settings) {
+    ui.set_theme_swatches(ModelRc::new(VecModel::from(THEMES.iter().map(theme_swatch).collect::<Vec<_>>())));
+    ui.set_theme_choice(tr(theme_of(&settings.theme).1).into());
+    ui.set_font_choices(ModelRc::new(VecModel::from(
+        std::iter::once(tr(SYSTEM_FONT)).chain(FONTS.iter().copied()).map(slint::SharedString::from).collect::<Vec<_>>(),
+    )));
+    let font = if settings.font.is_empty() { tr(SYSTEM_FONT) } else { &settings.font };
+    ui.set_font_choice(font.into());
+}
 
 /// Common fonts that ship with each OS (nothing is bundled).
 #[cfg(target_os = "macos")]

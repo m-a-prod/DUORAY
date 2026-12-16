@@ -194,6 +194,30 @@ jobs:
           name: macos-${{ matrix.arch }}
           path: DUORAY/dist/*.dmg
           if-no-files-found: error
+      # Use the packaged executable and a disposable profile. A hosted Mac
+      # without a usable display can still build both disk images.
+      - name: Capture the main window and TUN settings on Apple silicon
+        if: matrix.arch == 'aarch64'
+        id: screenshots
+        continue-on-error: true
+        timeout-minutes: 8
+        working-directory: DUORAY
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          demo="$RUNNER_TEMP/demo"
+          cargo run --locked --release --target aarch64-apple-darwin -p duoray-core --example demo_store -- "$demo"
+          jq '.settings.language = "ru"' "$demo/store.json" > "$demo/ru.json"
+          DUORAY_STORE="$demo/ru.json" DUORAY_DEMO=1 DUORAY_SNAPSHOT="$demo/window" \
+            packaging/macos/work-aarch64/DUORAY.app/Contents/MacOS/duoray
+          test -s "$demo/window.demo.png"
+          test -s "$demo/window.tun.png"
+      - uses: actions/upload-artifact@v7
+        if: steps.screenshots.outcome == 'success'
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/demo/window.*.png
+          retention-days: 7
 
   release:
     name: github release
@@ -204,7 +228,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
-        with: { path: artifacts, merge-multiple: true }
+        with: { pattern: "{linux,macos,windows}-*", path: artifacts, merge-multiple: true }
       - name: Checksums
         working-directory: artifacts
         run: sha256sum * > SHA256SUMS && cat SHA256SUMS
