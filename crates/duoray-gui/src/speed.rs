@@ -1,6 +1,5 @@
 //! Speed test of a server: download and upload through it, in megabits a
-//! second, against the nearest Speedtest (Ookla) server, Cloudflare, or an
-//! own file.
+//! second, against Speedtest (Ookla), Cloudflare, a file or iPerf3.
 
 use crate::i18n::tr;
 use std::io::Read;
@@ -29,6 +28,7 @@ pub enum Source {
     Cloudflare,
     /// A file to download (no upload).
     Own(String),
+    Iperf3(crate::iperf::Target),
 }
 
 /// What a running test is doing, for the status line and the row.
@@ -42,7 +42,7 @@ pub enum Progress {
 }
 
 /// How often a running test reports its rate.
-const REPORT_EVERY: Duration = Duration::from_millis(400);
+pub(crate) const REPORT_EVERY: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Speed {
@@ -59,16 +59,20 @@ pub fn number(mbps: f64) -> String {
 /// Measures through xray's SOCKS inbound, telling `progress` how it goes.
 /// `cancel` stops it mid-transfer.
 pub fn measure(socks: SocketAddr, user: &str, pass: &str, source: &Source, cancel: &AtomicBool, progress: &dyn Fn(Progress)) -> Result<Speed> {
-    let proxy = ureq::Proxy::new(&if user.is_empty() { format!("socks5://{socks}") } else { format!("socks5://{user}:{pass}@{socks}") })?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .proxy(Some(proxy))
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_recv_response(Some(Duration::from_secs(10)))
-        .build()
-        .into();
+    let http = || -> Result<ureq::Agent> {
+        let proxy = ureq::Proxy::new(&if user.is_empty() { format!("socks5://{socks}") } else { format!("socks5://{user}:{pass}@{socks}") })?;
+        Ok(ureq::Agent::config_builder()
+            .proxy(Some(proxy))
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_recv_response(Some(Duration::from_secs(10)))
+            .build()
+            .into())
+    };
     match source {
-        Source::Ookla => ookla(&agent, cancel, progress),
+        Source::Iperf3(target) => target.measure(socks, user, pass, cancel, progress),
+        Source::Ookla => ookla(&http()?, cancel, progress),
         Source::Cloudflare => {
+            let agent = http()?;
             progress(Progress::Target("Cloudflare".into()));
             let down_mbps = download(&agent, CLOUDFLARE_DOWN, cancel, progress)?;
             // Upload is a nice-to-have: a failure leaves it out.
@@ -83,7 +87,7 @@ pub fn measure(socks: SocketAddr, user: &str, pass: &str, source: &Source, cance
         Source::Own(url) => {
             let url = url.trim();
             progress(Progress::Target(ureq::http::Uri::try_from(url).ok().and_then(|u| u.host().map(str::to_string)).unwrap_or_else(|| url.to_string())));
-            Ok(Speed { down_mbps: download(&agent, url, cancel, progress)?, up_mbps: None })
+            Ok(Speed { down_mbps: download(&http()?, url, cancel, progress)?, up_mbps: None })
         }
     }
 }

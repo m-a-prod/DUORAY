@@ -228,8 +228,29 @@ msgstr "1 thread is slow and gentle. More threads are faster, but under “white
 msgid "Тест скорости"
 msgstr "Speed test"
 
-msgid "Свой сервер"
-msgstr "Own server"
+msgid "Файл по URL"
+msgstr "File URL"
+
+msgid "Сервер iPerf3"
+msgstr "iPerf3 server"
+
+msgid "Порт TCP"
+msgstr "TCP port"
+
+msgid "Секунд на замер"
+msgstr "Seconds per test"
+
+msgid "Сначала измеряется загрузка, затем отдача. Каждый замер идёт в один поток через выбранный VPN-сервер."
+msgstr "Download runs first, then upload. Each test uses one TCP stream through the selected VPN server."
+
+msgid "На своём сервере"
+msgstr "Run on your server"
+
+msgid "Выберите VPN-сервер в списке."
+msgstr "Select a VPN server from the list."
+
+msgid "Через {}"
+msgstr "Via {}"
 
 msgid "Файл"
 msgstr "File"
@@ -1478,6 +1499,39 @@ msgstr "Speedtest gave no servers"
 
 msgid "остановлено"
 msgstr "stopped"
+
+msgid "Укажите домен или IP сервера iPerf3 без протокола и порта."
+msgstr "Enter the iPerf3 server’s hostname or IP address without a protocol or port."
+
+msgid "Укажите порт iPerf3 от 1 до 65535."
+msgstr "Enter an iPerf3 port from 1 to 65535."
+
+msgid "Длительность замера iPerf3 должна быть от 1 до 30 секунд."
+msgstr "Each iPerf3 test must last between 1 and 30 seconds."
+
+msgid "Сервер iPerf3 не ответил вовремя."
+msgstr "The iPerf3 server timed out."
+
+msgid "Не удалось подключиться к iPerf3. Проверьте адрес и порт."
+msgstr "Could not connect to iPerf3. Check the address and port."
+
+msgid "Сервер iPerf3 закрыл соединение."
+msgstr "The iPerf3 server closed the connection."
+
+msgid "Сервер iPerf3 занят. Повторите замер позже."
+msgstr "The iPerf3 server is busy. Try again later."
+
+msgid "Сервер iPerf3 отклонил параметры теста."
+msgstr "The iPerf3 server rejected the test parameters."
+
+msgid "Неожиданный ответ. Проверьте, что на этом порту запущен iPerf3."
+msgstr "Unexpected response. Check that iPerf3 is running on this port."
+
+msgid "Неверный размер ответа iPerf3."
+msgstr "Invalid iPerf3 response size."
+
+msgid "Некорректный результат iPerf3."
+msgstr "Invalid iPerf3 result."
 
 msgid "получено слишком мало данных"
 msgstr "too little data received"

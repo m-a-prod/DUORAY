@@ -28,6 +28,8 @@ pub enum SpeedSource {
     Cloudflare,
     /// An own file (download only).
     Own,
+    /// Two TCP measurements against the user's iPerf3 server.
+    Iperf3,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +41,11 @@ pub struct Settings {
     pub speedtest: SpeedSource,
     /// The own file to download for [`SpeedSource::Own`].
     pub speedtest_url: String,
+    /// Separate from the file URL so switching test types keeps both targets.
+    pub iperf_host: String,
+    pub iperf_port: u16,
+    /// Seconds per direction, one stream at a time.
+    pub iperf_seconds: u8,
     /// Last selected server (GUI selection key), restored on start.
     pub last_server: Option<String>,
     /// Send x-hwid and device headers with subscription requests. Panels with
@@ -135,6 +142,9 @@ impl Default for Settings {
             last_server: None,
             speedtest: SpeedSource::default(),
             speedtest_url: String::new(),
+            iperf_host: String::new(),
+            iperf_port: 5201,
+            iperf_seconds: 10,
             send_device_info: true,
             text_scale: 100,
             font: String::new(),
@@ -562,6 +572,26 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iperf_settings_default_and_transfer_independently_of_the_download_url() {
+        let mut old: Store = serde_json::from_str(r#"{"settings":{"speedtest":"own","speedtest_url":"https://test.invalid/file"}}"#).unwrap();
+        assert_eq!(old.settings.speedtest, SpeedSource::Own);
+        assert!(old.settings.iperf_host.is_empty());
+        assert_eq!((old.settings.iperf_port, old.settings.iperf_seconds), (5201, 10));
+
+        old.settings.speedtest = SpeedSource::Iperf3;
+        old.settings.iperf_host = "speed.example.org".into();
+        old.settings.iperf_port = 5208;
+        old.settings.iperf_seconds = 5;
+        let mut restored = Store::default();
+        restored.import(&old.export().to_string()).unwrap();
+        let s = restored.settings;
+        assert_eq!(s.speedtest, SpeedSource::Iperf3);
+        assert_eq!(s.iperf_host, "speed.example.org");
+        assert_eq!((s.iperf_port, s.iperf_seconds), (5208, 5));
+        assert_eq!(s.speedtest_url, "https://test.invalid/file");
+    }
 
     #[test]
     fn export_moves_settings_and_subscriptions_but_not_this_device() {

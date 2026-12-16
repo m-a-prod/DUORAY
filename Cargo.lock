@@ -1326,6 +1326,7 @@ dependencies = [
  "slint",
  "slint-build",
  "socket2",
+ "socks",
  "swash",
  "sys-locale",
  "tray-icon",

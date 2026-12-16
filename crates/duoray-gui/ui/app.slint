@@ -1311,9 +1311,18 @@ component SettingsPage inherits Rectangle {
     in-out property <int> ping-proxy-mode;
     in-out property <string> ping-threads: "1";
     in-out property <string> ping-url;
-    // Speed test: 0 Speedtest (Ookla), 1 Cloudflare, 2 an own file at speedtest-url.
+    // Speed test: 0 Ookla, 1 Cloudflare, 2 a file, 3 iPerf3.
     in-out property <int> speedtest-source;
     in-out property <string> speedtest-url;
+    in-out property <string> iperf-host;
+    in-out property <string> iperf-port: "5201";
+    in-out property <string> iperf-seconds: "10";
+    pure callback iperf-error(string, string, string) -> string;
+    property <string> iperf-problem: root.speedtest-source == 3
+        ? root.iperf-error(root.iperf-host, root.iperf-port, root.iperf-seconds) : "";
+    in property <string> test-server;
+    in property <bool> testing;
+    callback test-speed();
     in-out property <bool> send-device-info: true;
     in-out property <string> text-scale-choice: "100%";
     // Language: 0 as the system, 1 Русский, 2 English.
@@ -1373,7 +1382,7 @@ component SettingsPage inherits Rectangle {
 
     // Both section selectors share the same selection across resizes.
     in-out property <int> section: 0;
-    property <[string]> sections: [@tr("Основные"), @tr("Подключение"), @tr("Внешний вид"), @tr("Пинг"), @tr("Подписки"), @tr("Отчёты и обновления"), @tr("О DUORAY")];
+    property <[string]> sections: [@tr("Основные"), @tr("Подключение"), @tr("Внешний вид"), @tr("Пинг"), @tr("Тест скорости"), @tr("Подписки"), @tr("Отчёты и обновления"), @tr("О DUORAY")];
     // Leave room for the settings and their controls on narrow windows.
     property <length> section-list-width: 224px * max(1, Theme.text-scale);
     property <bool> compact: root.width < root.section-list-width + 500px * Theme.text-scale;
@@ -1901,15 +1910,18 @@ component SettingsPage inherits Rectangle {
                         color: Theme.warn;
                         wrap: word-wrap;
                     }
-                    Divider { }
+                }
+
+                // ── Тест скорости ──
+                if root.section == 4: SettingsCard {
                     HorizontalLayout {
                         spacing: 12px;
                         FieldLabel {
-                            text: @tr("Тест скорости");
+                            text: @tr("Способ");
                         }
                         ComboBox {
                             height: 36px;
-                            model: ["Speedtest (Ookla)", "Cloudflare", @tr("Свой сервер")];
+                            model: ["Speedtest (Ookla)", "Cloudflare", @tr("Файл по URL"), "iPerf3"];
                             current-index <=> root.speedtest-source;
                             selected => {
                                 root.changed();
@@ -1929,20 +1941,93 @@ component SettingsPage inherits Rectangle {
                             }
                         }
                     }
+                    if root.speedtest-source == 3: HorizontalLayout {
+                        spacing: 12px;
+                        FieldLabel { text: @tr("Сервер iPerf3"); }
+                        TextField {
+                            text <=> root.iperf-host;
+                            placeholder: "speed.example.com";
+                            edited => { root.changed(); }
+                        }
+                    }
+                    if root.speedtest-source == 3: HorizontalLayout {
+                        spacing: 12px;
+                        FieldLabel { text: @tr("Порт TCP"); }
+                        TextField {
+                            text <=> root.iperf-port;
+                            edited => { root.changed(); }
+                        }
+                    }
+                    if root.speedtest-source == 3: HorizontalLayout {
+                        spacing: 12px;
+                        FieldLabel { text: @tr("Секунд на замер"); }
+                        ComboBox {
+                            model: ["1", "3", "5", "10", "15", "30"];
+                            by-value: true;
+                            current-value <=> root.iperf-seconds;
+                            selected => { root.changed(); }
+                        }
+                    }
+                    if root.iperf-problem != "": Text {
+                        text: root.iperf-problem;
+                        font-size: Theme.fs-small;
+                        color: root.iperf-host == "" ? Theme.muted : Theme.danger;
+                        wrap: word-wrap;
+                    }
                     Text {
                         text: root.speedtest-source == 0
                             ? @tr("«Проверить скорость» в меню сервера: загрузка и отдача через сервер до ближайшего к нему сервера Speedtest, в 4 потока, до 10 секунд на каждую.")
                             : root.speedtest-source == 1
                             ? @tr("Загрузка и отдача через сервер до Cloudflare, до 10 секунд на каждую.")
+                            : root.speedtest-source == 3
+                            ? @tr("Сначала измеряется загрузка, затем отдача. Каждый замер идёт в один поток через выбранный VPN-сервер.")
                             : @tr("Загрузка файла через сервер, до 10 секунд. Положите на свой сервер файл на 50–100 МБ и укажите его адрес.");
                         font-size: Theme.fs-small;
                         color: Theme.muted;
                         wrap: word-wrap;
                     }
+                    if root.speedtest-source == 3 && root.iperf-problem == "": HorizontalLayout {
+                        spacing: 12px;
+                        FieldLabel { text: @tr("На своём сервере"); }
+                        TextInput {
+                            text: "iperf3 -s -p " + root.iperf-port;
+                            read-only: true;
+                            single-line: true;
+                            vertical-alignment: center;
+                            color: Theme.fg;
+                            font-size: Theme.fs-body;
+                        }
+                    }
+                    Divider { }
+                    Rectangle {
+                        property <bool> stacked: self.width < 345px * Theme.text-scale;
+                        height: run-test.preferred-height + (self.stacked ? test-via.preferred-height + 10px : 0px);
+                        test-via := Text {
+                            x: 0;
+                            y: parent.stacked ? 0px : (parent.height - self.height) / 2;
+                            width: parent.stacked ? parent.width : max(0px, run-test.x - 12px);
+                            height: self.preferred-height;
+                            text: root.test-server == "" ? @tr("Выберите VPN-сервер в списке.") : @tr("Через {}", root.test-server);
+                            color: Theme.muted;
+                            font-size: Theme.fs-small;
+                            overflow: elide;
+                        }
+                        run-test := Button {
+                            width: parent.stacked ? parent.width : self.preferred-width;
+                            height: self.preferred-height;
+                            x: parent.width - self.width;
+                            y: parent.height - self.height;
+                            text: @tr("Проверить скорость");
+                            primary: true;
+                            enabled: !root.testing && root.test-server != "" && root.iperf-problem == ""
+                                && (root.speedtest-source != 2 || root.speedtest-url.starts-with("http://") || root.speedtest-url.starts-with("https://"));
+                            clicked => { if self.enabled { root.test-speed(); } }
+                        }
+                    }
                 }
 
                 // ── Подписки ──
-                if root.section == 4: SettingsCard {
+                if root.section == 5: SettingsCard {
                     ToggleRow {
                         title: @tr("Отправлять HWID и данные устройства");
                         description: @tr("Заголовки x-hwid, ОС и модель. Нужны панелям с лимитом устройств. Если выключить, уходит только User-Agent.");
@@ -2102,7 +2187,7 @@ component SettingsPage inherits Rectangle {
                 }
 
                 // ── Отчёты и обновления ──
-                if root.section == 5: SettingsCard {
+                if root.section == 6: SettingsCard {
                     ToggleRow {
                         title: @tr("Отправлять отчёты об ошибках");
                         description: @tr("Версия, ОС, текст ошибки и журнал последних действий — чтобы мы могли найти и исправить проблему. Ссылки подписок, адреса и названия серверов, ключи и UUID вырезаются и не отправляются.");
@@ -2201,7 +2286,7 @@ component SettingsPage inherits Rectangle {
                 }
 
                 // ── О DUORAY (GPL "Appropriate Legal Notices") ──
-                if root.section == 6: SettingsCard {
+                if root.section == 7: SettingsCard {
                     HorizontalLayout {
                         spacing: 12px;
                         VerticalLayout {
@@ -4332,6 +4417,10 @@ export component AppWindow inherits Window {
     in-out property <string> ping-url <=> settings-page.ping-url;
     in-out property <int> speedtest-source <=> settings-page.speedtest-source;
     in-out property <string> speedtest-url <=> settings-page.speedtest-url;
+    in-out property <string> iperf-host <=> settings-page.iperf-host;
+    in-out property <string> iperf-port <=> settings-page.iperf-port;
+    in-out property <string> iperf-seconds <=> settings-page.iperf-seconds;
+    pure callback iperf-error <=> settings-page.iperf-error;
     in-out property <bool> send-device-info <=> settings-page.send-device-info;
     in-out property <bool> switch-on-select <=> settings-page.switch-on-select;
     in-out property <bool> keep-connected <=> settings-page.keep-connected;
@@ -5461,6 +5550,12 @@ export component AppWindow inherits Window {
             }
             settings-page := SettingsPage {
                 visible: root.settings-open && !root.editor-open;
+                test-server: root.current-server >= 0 && root.current-server < root.servers.length ? root.servers[root.current-server].name : "";
+                testing: root.speed-testing;
+                test-speed => {
+                    root.settings-open = false;
+                    root.speed-test-server(root.current-server);
+                }
                 back => {
                     root.settings-open = false;
                     root.routing-open = false;

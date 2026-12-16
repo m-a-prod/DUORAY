@@ -27,6 +27,7 @@ mod emoji;
 mod exit;
 mod helper;
 mod instance;
+mod iperf;
 #[cfg(target_os = "macos")]
 mod mac_window;
 mod ping;
@@ -917,6 +918,13 @@ fn main() -> anyhow::Result<()> {
         TunStack::AVAILABLE.iter().map(|s| s.label().into()).collect::<Vec<_>>(),
     )));
     // ── Settings page ───────────────────────────────────────────
+    ui.on_iperf_error(|host, port, seconds| {
+        iperf::Target::new(&host, port.trim().parse().unwrap_or(0), seconds.parse().unwrap_or(0))
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default()
+            .into()
+    });
     ui.on_open_settings({
         let (ui_weak, app, device) = (ui.as_weak(), app.clone(), device.clone());
         move || {
@@ -932,8 +940,12 @@ fn main() -> anyhow::Result<()> {
                 SpeedSource::Ookla => 0,
                 SpeedSource::Cloudflare => 1,
                 SpeedSource::Own => 2,
+                SpeedSource::Iperf3 => 3,
             });
             ui.set_speedtest_url(st.store.settings.speedtest_url.clone().into());
+            ui.set_iperf_host(st.store.settings.iperf_host.clone().into());
+            ui.set_iperf_port(st.store.settings.iperf_port.to_string().into());
+            ui.set_iperf_seconds(st.store.settings.iperf_seconds.to_string().into());
             ui.set_send_device_info(st.store.settings.send_device_info);
             ui.set_hysteria_restart(st.store.settings.hysteria_restart);
             ui.set_hysteria_minutes(st.store.settings.hysteria_restart_minutes.to_string().into());
@@ -974,6 +986,10 @@ fn main() -> anyhow::Result<()> {
     ui.on_settings_changed({
         let (ui_weak, app, timer) = (ui.as_weak(), app.clone(), settings_debounce.clone());
         move || {
+            // A test can start from Settings before the delayed disk write.
+            if let Some(ui) = ui_weak.upgrade() {
+                read_speed_settings(&ui, &mut app.lock().unwrap().store.settings);
+            }
             let (ui_weak, app) = (ui_weak.clone(), app.clone());
             timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_millis(500), move || {
                 if let Some(ui) = ui_weak.upgrade() {
@@ -3215,19 +3231,27 @@ fn read_ping(ui: &AppWindow, old: &duoray_core::store::PingSettings) -> duoray_c
     }
 }
 
+fn read_speed_settings(ui: &AppWindow, settings: &mut store::Settings) {
+    // An own file needs a URL; without one the test falls back to Ookla.
+    let speed_url = ui.get_speedtest_url().trim().to_string();
+    let is_url = speed_url.starts_with("http://") || speed_url.starts_with("https://");
+    settings.speedtest = match ui.get_speedtest_source() {
+        1 => SpeedSource::Cloudflare,
+        2 if is_url => SpeedSource::Own,
+        3 => SpeedSource::Iperf3,
+        _ => SpeedSource::Ookla,
+    };
+    settings.speedtest_url = if is_url { speed_url } else { String::new() };
+    settings.iperf_host = ui.get_iperf_host().trim().to_owned();
+    // Zero is invalid. Never silently substitute a different destination.
+    settings.iperf_port = ui.get_iperf_port().trim().parse().unwrap_or(0);
+    settings.iperf_seconds = ui.get_iperf_seconds().parse().unwrap_or(0);
+}
+
 fn save_settings_from_ui(ui: &AppWindow, app: &Shared) {
     let mut st = app.lock().unwrap();
     st.store.settings.happ = read_happ(ui);
     st.store.settings.ping = read_ping(ui, &st.store.settings.ping);
-    // An own file needs a URL; without one the test falls back to Ookla.
-    let speed_url = ui.get_speedtest_url().trim().to_string();
-    let is_url = speed_url.starts_with("http://") || speed_url.starts_with("https://");
-    st.store.settings.speedtest = match ui.get_speedtest_source() {
-        1 => SpeedSource::Cloudflare,
-        2 if is_url => SpeedSource::Own,
-        _ => SpeedSource::Ookla,
-    };
-    st.store.settings.speedtest_url = if is_url { speed_url } else { String::new() };
     st.store.settings.send_device_info = ui.get_send_device_info();
     st.store.settings.hysteria_restart = ui.get_hysteria_restart();
     st.store.settings.hysteria_restart_minutes = ui.get_hysteria_minutes().parse().unwrap_or(5);
@@ -3919,17 +3943,25 @@ fn speed_jobs(ui: &AppWindow, app: &Shared, mut st: std::sync::MutexGuard<App>, 
         flash_status(ui, app, &mut st, tr("Тест скорости уже идёт").into());
         return render(ui, &st);
     }
+    let settings = &st.store.settings;
+    let source = match settings.speedtest {
+        SpeedSource::Ookla => speed::Source::Ookla,
+        SpeedSource::Cloudflare => speed::Source::Cloudflare,
+        SpeedSource::Own => speed::Source::Own(settings.speedtest_url.clone()),
+        SpeedSource::Iperf3 => match iperf::Target::new(&settings.iperf_host, settings.iperf_port, settings.iperf_seconds) {
+            Ok(target) => speed::Source::Iperf3(target),
+            Err(error) => {
+                flash_status_for(ui, app, &mut st, error.to_string(), 8);
+                return render(ui, &st);
+            }
+        },
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     st.speed_cancel = Some(cancel.clone());
     st.speed_progress = Some((0, jobs.len()));
     for (key, _) in &jobs {
         st.speed_results.insert(key.clone(), SpeedCell::Queued);
     }
-    let source = match st.store.settings.speedtest {
-        SpeedSource::Ookla => speed::Source::Ookla,
-        SpeedSource::Cloudflare => speed::Source::Cloudflare,
-        SpeedSource::Own => speed::Source::Own(st.store.settings.speedtest_url.clone()),
-    };
     let run_dir = st.path.parent().map(|p| p.join("run")).unwrap_or_else(|| PathBuf::from("run"));
     render(ui, &st);
     drop(st);
@@ -3945,6 +3977,7 @@ fn speed_jobs(ui: &AppWindow, app: &Shared, mut st: std::sync::MutexGuard<App>, 
             });
         };
         let iface = connection::uplink_interface();
+        let mut iperf_error = None;
         for (done, (key, server)) in jobs.iter().enumerate() {
             if cancel.load(Ordering::SeqCst) {
                 break;
@@ -3986,6 +4019,9 @@ fn speed_jobs(ui: &AppWindow, app: &Shared, mut st: std::sync::MutexGuard<App>, 
             if cancel.load(Ordering::SeqCst) {
                 break;
             }
+            if let (speed::Source::Iperf3(_), Err(error)) = (&source, &result) {
+                iperf_error = Some(format!("iPerf3 · {} · {error}", display_name(&server.name).1));
+            }
             let k = key.clone();
             update(Box::new(move |st| {
                 st.speed_results.insert(k, result.map_or(SpeedCell::Failed, SpeedCell::Done));
@@ -3993,7 +4029,8 @@ fn speed_jobs(ui: &AppWindow, app: &Shared, mut st: std::sync::MutexGuard<App>, 
             }));
         }
         let keys: Vec<String> = jobs.into_iter().map(|(k, _)| k).collect();
-        update(Box::new(move |st| {
+        let _ = ui_weak.upgrade_in_event_loop(move |ui| {
+            let mut st = app.lock().unwrap();
             st.speed_cancel = None;
             st.speed_progress = None;
             st.speed_live = None;
@@ -4003,7 +4040,11 @@ fn speed_jobs(ui: &AppWindow, app: &Shared, mut st: std::sync::MutexGuard<App>, 
                     st.speed_results.remove(&key);
                 }
             }
-        }));
+            if let Some(msg) = iperf_error.filter(|_| !cancel.load(Ordering::SeqCst)) {
+                flash_status_for(&ui, &app, &mut st, msg, 8);
+            }
+            render(&ui, &st);
+        });
     });
 }
 
