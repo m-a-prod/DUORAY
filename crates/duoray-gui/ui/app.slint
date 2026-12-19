@@ -920,6 +920,8 @@ component MenuItem inherits Rectangle {
 // Single-line input with the same 36 px height as the combo boxes.
 component TextField inherits Rectangle {
     in-out property <string> text <=> input.text;
+    in property <InputType> input-type;
+    in property <string> input-label: root.placeholder;
     in property <string> placeholder;
     in property <length> end-padding: 12px;
     callback edited();
@@ -934,6 +936,8 @@ component TextField inherits Rectangle {
     background: Theme.fg.with-alpha(0.04);
     animate border-color { duration: 120ms; easing: ease-out; }
     input := TextInput {
+        input-type: root.input-type;
+        accessible-label: root.input-label;
         x: 12px;
         width: parent.width - 12px - root.end-padding;
         height: parent.height;
@@ -1355,6 +1359,10 @@ component SettingsPage inherits Rectangle {
     in-out property <bool> proxy-mode;
     in property <[string]> tun-stacks;
     in-out property <int> tun-stack-index;
+    in-out property <string> tun-mtu;
+    in property <string> default-tun-mtu;
+    in property <string> tun-mtu-range;
+    in property <bool> tun-mtu-invalid;
     in-out property <bool> autostart;
     in-out property <bool> autoconnect;
     in-out property <bool> kill-switch;
@@ -1588,6 +1596,44 @@ component SettingsPage inherits Rectangle {
                         stacks: root.tun-stacks;
                         index <=> root.tun-stack-index;
                         changed => { root.changed(); }
+                    }
+                    if !root.proxy-mode: Divider { }
+                    if !root.proxy-mode: VerticalLayout {
+                        spacing: 8px;
+                        FlexboxLayout {
+                            spacing: 12px;
+                            FieldLabel { text: @tr("MTU (байт)"); }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                horizontal-stretch: 1;
+                                TextField {
+                                    text <=> root.tun-mtu;
+                                    input-type: number;
+                                    input-label: @tr("MTU (байт)");
+                                    min-width: 76px * Theme.text-scale;
+                                    horizontal-stretch: 1;
+                                    edited => { root.changed(); }
+                                }
+                                Button {
+                                    text: @tr("Сбросить");
+                                    enabled: root.tun-mtu != root.default-tun-mtu;
+                                    min-height: 36px;
+                                    preferred-height: 36px;
+                                    clicked => {
+                                        root.tun-mtu = root.default-tun-mtu;
+                                        root.changed();
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.tun-mtu-invalid
+                                ? @tr("Введите целое число в диапазоне {}. Значение не сохранено.", root.tun-mtu-range)
+                                : @tr("Допустимо {} байт. Новый MTU применится при следующем подключении.", root.tun-mtu-range);
+                            color: root.tun-mtu-invalid ? Theme.danger : Theme.muted;
+                            font-size: Theme.fs-small;
+                            wrap: word-wrap;
+                        }
                     }
                     if Platform.os == OperatingSystemType.macos && !root.proxy-mode: Divider { }
                     if Platform.os == OperatingSystemType.macos && !root.proxy-mode: ToggleRow {
@@ -4431,6 +4477,10 @@ export component AppWindow inherits Window {
     in-out property <bool> proxy-mode <=> settings-page.proxy-mode;
     in-out property <[string]> tun-stacks <=> settings-page.tun-stacks;
     in-out property <int> tun-stack-index <=> settings-page.tun-stack-index;
+    in-out property <string> tun-mtu <=> settings-page.tun-mtu;
+    in property <string> default-tun-mtu <=> settings-page.default-tun-mtu;
+    in property <string> tun-mtu-range <=> settings-page.tun-mtu-range;
+    in property <bool> tun-mtu-invalid <=> settings-page.tun-mtu-invalid;
     in-out property <bool> autostart <=> settings-page.autostart;
     in-out property <bool> autoconnect <=> settings-page.autoconnect;
     in-out property <bool> kill-switch <=> settings-page.kill-switch;

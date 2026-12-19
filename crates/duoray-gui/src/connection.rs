@@ -14,7 +14,10 @@ use std::time::SystemTime;
 use anyhow::{Context, Result, bail};
 #[cfg(target_os = "macos")]
 use duoray_core::helper_proto::PROTOCOL_PROXY;
-use duoray_core::helper_proto::{AppsRequest, PROTOCOL_APPS, PROTOCOL_PRIVATE, PROTOCOL_STACK, PROTOCOL_SWITCH, SwitchRequest, TunRequest, TunStack};
+use duoray_core::helper_proto::{
+    AppsRequest, PROTOCOL_APPS, PROTOCOL_MTU, PROTOCOL_PRIVATE, PROTOCOL_STACK, PROTOCOL_SWITCH,
+    SwitchRequest, TunMtu, TunRequest, TunStack,
+};
 use duoray_core::routing::AppMode;
 use duoray_core::geo::GeoDir;
 use duoray_core::routing::{GeoData, RoutingSettings};
@@ -88,6 +91,7 @@ struct TunnelInputs {
     /// Proxy mode: the system proxy's port, no TUN.
     proxy: Option<u16>,
     stack: TunStack,
+    mtu: TunMtu,
     kill_switch: bool,
     run_dir: PathBuf,
     server: Server,
@@ -116,6 +120,7 @@ pub struct Options {
     /// Proxy mode: no TUN; the system proxy points at xray on this port.
     pub proxy_port: Option<u16>,
     pub stack: TunStack,
+    pub mtu: TunMtu,
     /// Keep the tunnel and restart xray if it dies (see [`connect`]).
     pub kill_switch: bool,
     #[cfg(target_os = "macos")]
@@ -123,6 +128,30 @@ pub struct Options {
     /// Set by "Отменить": the attempt stops at its next step and undoes
     /// what it already started.
     pub cancel: Arc<AtomicBool>,
+}
+
+impl Options {
+    // Older helpers ignore unknown JSON fields. Only require an upgrade
+    // when the requested connection actually needs the new feature.
+    fn required_protocol(&self, apps: bool, route_private: bool) -> u32 {
+        if self.proxy_port.is_some() {
+            #[cfg(target_os = "macos")]
+            return PROTOCOL_PROXY;
+            #[cfg(not(target_os = "macos"))]
+            return 0;
+        }
+        let mut needed = if apps { PROTOCOL_APPS } else { 0 };
+        if route_private {
+            needed = needed.max(PROTOCOL_PRIVATE);
+        }
+        if self.stack != TunStack::System {
+            needed = needed.max(PROTOCOL_STACK);
+        }
+        if self.mtu != TunMtu::default() {
+            needed = needed.max(PROTOCOL_MTU);
+        }
+        needed
+    }
 }
 
 /// One attempt at a time touches what attempts share: the xray pid file and
@@ -272,10 +301,12 @@ pub fn connect(
 ) -> Result<Connection, ConnectError> {
     #[cfg(target_os = "macos")]
     let pause_tailscale_dns = options.pause_tailscale_dns;
-    let Options { proxy_port, stack, kill_switch, cancel, .. } = options;
+    let proxy_port = options.proxy_port;
+    let route_private = proxy_port.is_none() && duoray_core::routing::route_private_in_tun(routing);
+    let needed = options.required_protocol(routing.apps.active(), route_private);
+    let Options { stack, mtu, kill_switch, cancel, .. } = options;
     let cancelled = || cancel.load(Ordering::SeqCst);
     let started = Instant::now();
-    let route_private = proxy_port.is_none() && duoray_core::routing::route_private_in_tun(routing);
     // Proxy mode needs no TUN, and the app sets the system proxy itself,
     // except on macOS: changing it needs root there, so the helper does it.
     let apps_skipped = proxy_port.is_some() && routing.apps.active();
@@ -286,23 +317,6 @@ pub fn connect(
             OpenError::Outdated(v) => ConnectError::HelperOutdated(v),
             OpenError::Other(e) => ConnectError::Other(e),
         })?;
-        // Per-app routing and private-network capture need helpers that support them; so does the proxy.
-        let mut needed = match proxy_port {
-            #[cfg(target_os = "macos")]
-            Some(_) => PROTOCOL_PROXY,
-            #[cfg(not(target_os = "macos"))]
-            Some(_) => 0,
-            None if routing.apps.active() => PROTOCOL_APPS,
-            None => 0,
-        };
-        if route_private {
-            needed = needed.max(PROTOCOL_PRIVATE);
-        }
-        // Old helpers ignore unknown JSON fields. Never silently run System
-        // when the user requested a different stack.
-        if proxy_port.is_none() && stack != TunStack::System {
-            needed = needed.max(PROTOCOL_STACK);
-        }
         if helper.protocol < needed {
             return Err(ConnectError::HelperOutdated(helper.version.clone()));
         }
@@ -424,6 +438,7 @@ pub fn connect(
     let tunnel = TunnelInputs {
         proxy: proxy_port,
         stack,
+        mtu,
         kill_switch,
         run_dir: run_dir.to_path_buf(),
         server: server.clone(),
@@ -454,6 +469,7 @@ pub fn connect(
         (None, Some(helper)) => helper
             .start(TunRequest {
                 stack,
+                mtu,
                 socks: rt.socks,
                 user: rt.user,
                 pass: rt.pass,
@@ -615,11 +631,15 @@ impl Connection {
 
     /// Whether switching to another server or routing settings can hot-swap
     /// xray and update the TUN in place without tearing down the TUN interface.
-    pub fn can_switch(&self, routing: &RoutingSettings, proxy_port: Option<u16>, kill_switch: bool, stack: TunStack) -> bool {
-        if proxy_port.is_some() || self.tunnel.proxy.is_some() || kill_switch != self.tunnel.kill_switch || stack != self.tunnel.stack {
+    pub fn can_switch(&self, settings: &duoray_core::store::Settings) -> bool {
+        if settings.proxy_mode || self.tunnel.proxy.is_some()
+            || settings.kill_switch != self.tunnel.kill_switch
+            || settings.tun_stack != self.tunnel.stack
+            || settings.tun_mtu != self.tunnel.mtu
+        {
             return false;
         }
-        let route_private = duoray_core::routing::route_private_in_tun(routing);
+        let route_private = duoray_core::routing::route_private_in_tun(&settings.routing);
         if route_private != self.tunnel.route_private {
             return false;
         }
@@ -890,6 +910,21 @@ fn keep_inbounds(config: &mut serde_json::Value, socks: u16, direct: Option<u16>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_mtu_requires_a_new_helper_only_in_tun_mode() {
+        let mut opts = Options::default();
+        assert_eq!(opts.required_protocol(false, false), 0);
+        opts.stack = TunStack::Mixed;
+        assert_eq!(opts.required_protocol(true, true), PROTOCOL_STACK);
+        opts.mtu = TunMtu::try_from(1400).unwrap();
+        assert_eq!(opts.required_protocol(true, true), PROTOCOL_MTU);
+        opts.stack = TunStack::System;
+        assert_eq!(opts.required_protocol(false, false), PROTOCOL_MTU);
+        opts.proxy_port = Some(10808);
+        let proxy_protocol = if cfg!(target_os = "macos") { duoray_core::helper_proto::PROTOCOL_PROXY } else { 0 };
+        assert_eq!(opts.required_protocol(false, false), proxy_protocol);
+    }
 
     #[test]
     fn desktop_runtime_limits_probes_without_editing_the_subscription() {

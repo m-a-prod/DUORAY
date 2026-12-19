@@ -1788,6 +1788,15 @@ msgstr "TUN stack"
 msgid "Выбор применится при следующем подключении."
 msgstr "Takes effect the next time you connect."
 
+msgid "MTU (байт)"
+msgstr "MTU (bytes)"
+
+msgid "Допустимо {} байт. Новый MTU применится при следующем подключении."
+msgstr "Allowed range: {} bytes. The new MTU takes effect the next time you connect."
+
+msgid "Введите целое число в диапазоне {}. Значение не сохранено."
+msgstr "Enter a whole number in the range {}. The value was not saved."
+
 msgid "Действия с правилом"
 msgstr "Rule actions"
 

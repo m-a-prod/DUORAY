@@ -339,9 +339,10 @@ async fn unset_system_proxy() {
     let _ = tokio::task::spawn_blocking(macproxy::restore_saved).await;
 }
 
-async fn start(req: TunRequest) -> Result<(Session, String)> {
+fn tun_config(req: TunRequest) -> Result<duotun::Config> {
     validate(&req)?;
     let mut cfg = duotun::Config {
+        mtu: req.mtu.bytes(),
         stack: match req.stack {
             TunStack::System => duotun::Stack::System,
             TunStack::Gvisor => duotun::Stack::Gvisor,
@@ -372,7 +373,27 @@ async fn start(req: TunRequest) -> Result<(Session, String)> {
     if !req.ipv6 {
         cfg.v6 = None;
     }
-    info!(stack = ?cfg.stack, socks = %cfg.socks.server, bypass = ?cfg.bypass, "starting TUN");
+    Ok(cfg)
+}
+
+#[test]
+fn tun_config_applies_mtu_and_preserves_legacy_default() {
+    let mut request = serde_json::json!({
+        "socks": "127.0.0.1:1080", "user": "u", "pass": "p", "bypass": [], "ipv6": true
+    });
+    let legacy = tun_config(serde_json::from_value(request.clone()).unwrap()).unwrap();
+    assert_eq!(legacy.mtu, duotun::Config::default().mtu);
+    for stack in ["system", "gvisor", "mixed"] {
+        request["stack"] = stack.into();
+        request["mtu"] = 1420.into();
+        let config = tun_config(serde_json::from_value(request.clone()).unwrap()).unwrap();
+        assert_eq!(config.mtu, 1420);
+    }
+}
+
+async fn start(req: TunRequest) -> Result<(Session, String)> {
+    let cfg = tun_config(req)?;
+    info!(stack = ?cfg.stack, mtu = cfg.mtu, socks = %cfg.socks.server, bypass = ?cfg.bypass, "starting TUN");
 
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let (ready_tx, ready_rx) = oneshot::channel::<(String, duotun::TunHandle)>();

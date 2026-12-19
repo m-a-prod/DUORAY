@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use duoray_core::device::Device;
-use duoray_core::helper_proto::TunStack;
+use duoray_core::helper_proto::{TunMtu, TunStack};
 use duoray_core::identity::{self, HappSpoof, SubIdentityMode};
 use duoray_core::server::{Server, display_name};
 use duoray_core::store::{self, SpeedSource, Store, Subscription};
@@ -914,6 +914,8 @@ fn main() -> anyhow::Result<()> {
     ui.set_tun_stacks(ModelRc::new(VecModel::from(
         TunStack::AVAILABLE.iter().map(|s| s.label().into()).collect::<Vec<_>>(),
     )));
+    ui.set_default_tun_mtu(TunMtu::default().bytes().to_string().into());
+    ui.set_tun_mtu_range(format!("{}–{}", TunMtu::MIN, TunMtu::MAX).into());
     // ── Settings page ───────────────────────────────────────────
     ui.on_iperf_error(|host, port, seconds| {
         iperf::Target::new(&host, port.trim().parse().unwrap_or(0), seconds.parse().unwrap_or(0))
@@ -961,6 +963,8 @@ fn main() -> anyhow::Result<()> {
             ui.set_pause_tailscale_dns(st.store.settings.pause_tailscale_dns);
             ui.set_proxy_mode(st.store.settings.proxy_mode);
             ui.set_tun_stack_index(TunStack::AVAILABLE.iter().position(|s| *s == st.store.settings.tun_stack).unwrap_or(0) as i32);
+            ui.set_tun_mtu(st.store.settings.tun_mtu.bytes().to_string().into());
+            ui.set_tun_mtu_invalid(false);
             ui.set_proxy_port(st.store.settings.proxy_port.to_string().into());
             ui.set_duoray_version(format!("{} ({})", env!("CARGO_PKG_VERSION"), update::BUILD).into());
             ui.set_text_scale_choice(format!("{}%", st.store.settings.text_scale).into());
@@ -983,13 +987,18 @@ fn main() -> anyhow::Result<()> {
                 let mut st = app.lock().unwrap();
                 let settings = &mut st.store.settings;
                 read_speed_settings(&ui, settings);
-                let previous = (settings.tun_stack, settings.pause_tailscale_dns);
+                let previous = (settings.tun_stack, settings.tun_mtu, settings.pause_tailscale_dns);
                 settings.pause_tailscale_dns = ui.get_pause_tailscale_dns();
                 if let Some(stack) = TunStack::AVAILABLE.get(ui.get_tun_stack_index() as usize) {
                     settings.tun_stack = *stack;
                 }
-                // Persist consent changes even if the user quits immediately.
-                if (settings.tun_stack, settings.pause_tailscale_dns) != previous {
+                let mtu = parse_tun_mtu(&ui.get_tun_mtu());
+                ui.set_tun_mtu_invalid(mtu.is_none());
+                if let Some(mtu) = mtu {
+                    settings.tun_mtu = mtu;
+                }
+                // Keep incomplete edits out of the store, even on immediate reconnect.
+                if (settings.tun_stack, settings.tun_mtu, settings.pause_tailscale_dns) != previous {
                     save(&mut st);
                 }
             }
@@ -2195,10 +2204,8 @@ fn switch_connection(ui: &AppWindow, app: &Shared, force: bool) {
     }
     let name = display_name(&server.name).1;
     let routing = st.store.settings.routing.clone();
-    let proxy_port = st.store.settings.proxy_mode.then_some(st.store.settings.proxy_port);
-    let kill_switch = st.store.settings.kill_switch;
     let siblings = current(ui, &st).map(|s| s.servers.clone()).unwrap_or_default();
-    let can_hot_swap = st.conn.as_ref().is_some_and(|c| c.can_switch(&routing, proxy_port, kill_switch, st.store.settings.tun_stack));
+    let can_hot_swap = st.conn.as_ref().is_some_and(|c| c.can_switch(&st.store.settings));
     let conn = st.conn.take();
 
     if can_hot_swap && let Some(conn) = conn {
@@ -2422,6 +2429,7 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
     let proxy_port = st.store.settings.proxy_mode.then_some(st.store.settings.proxy_port);
     let kill_switch = st.store.settings.kill_switch;
     let stack = st.store.settings.tun_stack;
+    let mtu = st.store.settings.tun_mtu;
     #[cfg(target_os = "macos")]
     let pause_tailscale_dns = st.store.settings.pause_tailscale_dns;
     render(ui, &st);
@@ -2456,7 +2464,7 @@ fn start_connect_with(ui: &AppWindow, app: &Shared, recover_generation: Option<u
             &routing,
             &geo,
             connection::Options {
-                proxy_port, stack, kill_switch, cancel,
+                proxy_port, stack, mtu, kill_switch, cancel,
                 #[cfg(target_os = "macos")]
                 pause_tailscale_dns,
             },
@@ -3223,6 +3231,14 @@ fn read_ping(ui: &AppWindow, old: &duoray_core::store::PingSettings) -> duoray_c
         url: if url.starts_with("http://") || url.starts_with("https://") { url } else { old.url.clone() },
         timeout_ms: old.timeout_ms,
     }
+}
+
+fn parse_tun_mtu(text: &str) -> Option<TunMtu> {
+    let text = text.trim();
+    if !text.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    TunMtu::try_from(text.parse::<u16>().ok()?).ok()
 }
 
 fn read_speed_settings(ui: &AppWindow, settings: &mut store::Settings) {
@@ -4264,6 +4280,14 @@ fn ping_jobs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mtu_edits_only_accept_complete_byte_counts() {
+        for text in ["", "12", "1279", "9001", "1400.5", "+1400", "1500 bytes", "65536"] {
+            assert!(parse_tun_mtu(text).is_none());
+        }
+        assert_eq!(parse_tun_mtu(" 1420 ").unwrap().bytes(), 1420);
+    }
 
     #[test]
     fn failover_picks_the_fastest_untried_answering_server() {

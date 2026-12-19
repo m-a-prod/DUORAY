@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 /// v5: routing private networks through the TUN (`TunRequest::route_private`).
 /// v6: hot-swapping upstream SOCKS, bypass routes and apps in place (`Request::Switch`).
 /// v7: selectable TCP/IP stack. Older clients still get System.
-pub const PROTOCOL: u32 = 7;
+/// v8: configurable TUN MTU. Older clients keep the original 9000 bytes.
+pub const PROTOCOL: u32 = 8;
 /// Oldest helper the GUI still works with (without the newer features).
 pub const MIN_PROTOCOL: u32 = 2;
 /// First protocol with per-app routing.
@@ -33,6 +34,40 @@ pub const PROTOCOL_PRIVATE: u32 = 5;
 /// First protocol with in-place TUN upstream switching.
 pub const PROTOCOL_SWITCH: u32 = 6;
 pub const PROTOCOL_STACK: u32 = 7;
+pub const PROTOCOL_MTU: u32 = 8;
+
+/// One MTU for IPv4 and IPv6, bounded from the IPv6 minimum to the
+/// original DUOTUN default. Reject out-of-range values on the helper wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u16")]
+pub struct TunMtu(u16);
+
+impl TunMtu {
+    pub const MIN: u16 = 1280;
+    pub const MAX: u16 = 9000;
+
+    pub fn bytes(self) -> u16 {
+        self.0
+    }
+}
+
+impl Default for TunMtu {
+    fn default() -> Self {
+        Self(9000)
+    }
+}
+
+impl TryFrom<u16> for TunMtu {
+    type Error = &'static str;
+
+    fn try_from(bytes: u16) -> Result<Self, Self::Error> {
+        if (Self::MIN..=Self::MAX).contains(&bytes) {
+            Ok(Self(bytes))
+        } else {
+            Err("invalid TUN MTU")
+        }
+    }
+}
 
 /// Stable wire/storage names, independent of the order in Settings.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +147,8 @@ pub struct TunRequest {
     pub ipv6: bool,
     #[serde(default)]
     pub stack: TunStack,
+    #[serde(default)]
+    pub mtu: TunMtu,
     /// Per-app routing (protocol 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apps: Option<AppsRequest>,
@@ -174,6 +211,7 @@ mod tests {
             bypass: vec!["1.2.3.4".parse().unwrap()],
             ipv6: true,
             stack: TunStack::Mixed,
+            mtu: TunMtu::try_from(1420).unwrap(),
             apps: None,
             route_private: true,
             ignore_pid: Some(4242),
@@ -181,7 +219,8 @@ mod tests {
         let mut buf = vec![];
         write_msg(&mut buf, &req).unwrap();
         let back: Request = read_msg(&mut buf.as_slice()).unwrap().unwrap();
-        assert!(matches!(back, Request::Start(t) if t.user == "u" && t.stack == TunStack::Mixed && t.route_private && t.ignore_pid == Some(4242)));
+        assert!(matches!(back, Request::Start(t) if t.user == "u" && t.stack == TunStack::Mixed
+            && t.mtu.bytes() == 1420 && t.route_private && t.ignore_pid == Some(4242)));
         assert!(read_msg::<_, Request>(&mut &b""[..]).unwrap().is_none());
 
         let sw = Request::Switch(SwitchRequest {
@@ -204,6 +243,18 @@ mod tests {
         let line = br#"{"cmd":"start","socks":"127.0.0.1:1","user":"u","pass":"p","bypass":[],"ipv6":true}
 "#;
         let back: Request = read_msg(&mut &line[..]).unwrap().unwrap();
-        assert!(matches!(back, Request::Start(t) if t.stack == TunStack::System && t.apps.is_none() && !t.route_private && t.ignore_pid.is_none()));
+        assert!(matches!(back, Request::Start(t) if t.stack == TunStack::System && t.mtu.bytes() == 9000
+            && t.apps.is_none() && !t.route_private && t.ignore_pid.is_none()));
+    }
+
+    #[test]
+    fn start_rejects_invalid_mtu() {
+        for mtu in [0, 1279, 9001, 65535] {
+            let request = serde_json::json!({
+                "cmd":"start", "socks":"127.0.0.1:1080", "user":"u", "pass":"p",
+                "bypass":[], "ipv6":true, "mtu":mtu
+            });
+            assert!(serde_json::from_value::<Request>(request).is_err());
+        }
     }
 }

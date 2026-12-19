@@ -111,6 +111,9 @@ pub struct Settings {
     /// TCP/IP engine for the next TUN session. Proxy mode ignores this field.
     #[serde(deserialize_with = "load_tun_stack")]
     pub tun_stack: crate::helper_proto::TunStack,
+    /// Applied when creating the TUN. Invalid imports keep the default MTU.
+    #[serde(deserialize_with = "load_tun_mtu")]
+    pub tun_mtu: crate::helper_proto::TunMtu,
     /// Loopback port of that proxy (HTTP and SOCKS5 on one port).
     pub proxy_port: u16,
     /// Start at login, hidden in the tray.
@@ -132,6 +135,11 @@ fn load_tun_stack<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::helpe
     Ok(serde_json::from_value(value).ok()
         .filter(|s| TunStack::AVAILABLE.contains(s))
         .unwrap_or_default())
+}
+
+fn load_tun_mtu<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::helper_proto::TunMtu, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 impl Default for Settings {
@@ -171,6 +179,7 @@ impl Default for Settings {
             hide_buy: false,
             proxy_mode: false,
             tun_stack: Default::default(),
+            tun_mtu: Default::default(),
             proxy_port: 10808,
             autostart: false,
             autoconnect: false,
@@ -629,6 +638,22 @@ mod tests {
         let (added, servers) = b.import(&text).unwrap();
         assert_eq!((added.len(), servers), (0, 0));
         assert!(b.import("{}").is_err());
+    }
+
+    #[test]
+    fn tun_mtu_survives_restart_and_bad_imports_do_not_break_settings() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.tun_mtu.bytes(), 9000);
+        for mtu in [1280, 1420, 1500, 9000] {
+            let settings: Settings = serde_json::from_value(serde_json::json!({"tun_mtu":mtu})).unwrap();
+            assert_eq!(settings.tun_mtu.bytes(), mtu);
+            assert_eq!(serde_json::to_value(settings).unwrap()["tun_mtu"], mtu);
+        }
+        for invalid in ["null", "-1", "1279", "9001", "65536", "1400.5", r#""oops""#] {
+            let settings: Settings = serde_json::from_str(&format!(r#"{{"tun_mtu":{invalid},"autostart":true}}"#)).unwrap();
+            assert_eq!(settings.tun_mtu, old.tun_mtu);
+            assert!(settings.autostart);
+        }
     }
 
     #[test]
