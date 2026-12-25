@@ -15,14 +15,17 @@ use std::net::{IpAddr, SocketAddr};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+const WINDOWS_NETSTACK: bool = cfg!(all(windows, any(target_arch = "x86", target_arch = "x86_64")));
+
 /// Bumped on protocol changes; the GUI offers to reinstall the helper.
 /// v3: per-app routing (`TunRequest::apps`).
 /// v4: system proxy on macOS (`Request::SystemProxy`).
 /// v5: routing private networks through the TUN (`TunRequest::route_private`).
 /// v6: hot-swapping upstream SOCKS, bypass routes and apps in place (`Request::Switch`).
-/// v7: selectable TCP/IP stack. Older clients still get System.
+/// v7: selectable TCP/IP stack on macOS and Linux. Older clients still get System.
 /// v8: configurable TUN MTU. Older clients keep the original 9000 bytes.
-pub const PROTOCOL: u32 = 8;
+/// v9: Windows x86/x64 helpers also implement gVisor and Mixed.
+pub const PROTOCOL: u32 = if WINDOWS_NETSTACK { PROTOCOL_WINDOWS_STACK } else { PROTOCOL_MTU };
 /// Oldest helper the GUI still works with (without the newer features).
 pub const MIN_PROTOCOL: u32 = 2;
 /// First protocol with per-app routing.
@@ -33,7 +36,9 @@ pub const PROTOCOL_PROXY: u32 = 4;
 pub const PROTOCOL_PRIVATE: u32 = 5;
 /// First protocol with in-place TUN upstream switching.
 pub const PROTOCOL_SWITCH: u32 = 6;
-pub const PROTOCOL_STACK: u32 = 7;
+/// Windows v7 and v8 parsed the stack field but could only start System.
+const PROTOCOL_WINDOWS_STACK: u32 = 9;
+pub const PROTOCOL_STACK: u32 = if cfg!(windows) { PROTOCOL_WINDOWS_STACK } else { 7 };
 pub const PROTOCOL_MTU: u32 = 8;
 
 /// One MTU for IPv4 and IPv6, bounded from the IPv6 minimum to the
@@ -80,10 +85,14 @@ pub enum TunStack {
 }
 
 impl TunStack {
-    #[cfg(all(any(target_os = "linux", target_os = "macos"), any(target_arch = "aarch64", target_arch = "x86_64")))]
-    pub const AVAILABLE: &'static [Self] = &[Self::System, Self::Gvisor, Self::Mixed];
-    #[cfg(not(all(any(target_os = "linux", target_os = "macos"), any(target_arch = "aarch64", target_arch = "x86_64"))))]
-    pub const AVAILABLE: &'static [Self] = &[Self::System];
+    pub const AVAILABLE: &'static [Self] = if WINDOWS_NETSTACK || cfg!(all(
+        any(target_os = "linux", target_os = "macos"),
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )) {
+        &[Self::System, Self::Gvisor, Self::Mixed]
+    } else {
+        &[Self::System]
+    };
 
     pub fn label(self) -> &'static str {
         match self {

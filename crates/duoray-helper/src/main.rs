@@ -377,17 +377,23 @@ fn tun_config(req: TunRequest) -> Result<duotun::Config> {
 }
 
 #[test]
-fn tun_config_applies_mtu_and_preserves_legacy_default() {
+fn tun_config_applies_stack_and_mtu_and_preserves_legacy_defaults() {
     let mut request = serde_json::json!({
         "socks": "127.0.0.1:1080", "user": "u", "pass": "p", "bypass": [], "ipv6": true
     });
     let legacy = tun_config(serde_json::from_value(request.clone()).unwrap()).unwrap();
     assert_eq!(legacy.mtu, duotun::Config::default().mtu);
-    for stack in ["system", "gvisor", "mixed"] {
-        request["stack"] = stack.into();
+    assert_eq!(legacy.stack, duotun::Stack::System);
+    for (name, stack) in [
+        ("system", duotun::Stack::System),
+        ("gvisor", duotun::Stack::Gvisor),
+        ("mixed", duotun::Stack::Mixed),
+    ] {
+        request["stack"] = name.into();
         request["mtu"] = 1420.into();
         let config = tun_config(serde_json::from_value(request.clone()).unwrap()).unwrap();
         assert_eq!(config.mtu, 1420);
+        assert_eq!(config.stack, stack);
     }
 }
 

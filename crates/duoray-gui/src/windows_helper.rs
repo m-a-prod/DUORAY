@@ -38,9 +38,19 @@ fn quote(p: &Path) -> String {
 
 pub fn install() -> Result<()> {
     let src = std::env::current_exe()?.parent().context("no exe dir")?.to_path_buf();
-    if !src.join("duoray-helper.exe").is_file() {
-        bail!(tr("рядом с DUORAY нет duoray-helper.exe — переустановите программу"));
+    // Check the whole bundle before asking for elevation or stopping a working service.
+    let files = [
+        "duoray-helper.exe",
+        "wintun.dll",
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        "duotun_netstack.dll",
+    ];
+    for file in files {
+        if !src.join(file).is_file() {
+            bail!(trf!("Рядом с DUORAY нет файла {file}. Переустановите программу.", file = file));
+        }
     }
+    crate::helper::check_fresh(&src.join("duoray-helper.exe"))?;
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 $src = {src}
@@ -52,14 +62,16 @@ if (Get-Service -Name {SERVICE_NAME} -ErrorAction SilentlyContinue) {{
     Start-Sleep -Seconds 2
 }}
 if ((Resolve-Path $src).Path -ne (Resolve-Path $dir).Path) {{
-    Copy-Item (Join-Path $src 'duoray-helper.exe') $dir -Force
-    Copy-Item (Join-Path $src 'wintun.dll') $dir -Force
+    foreach ($file in @({files})) {{
+        Copy-Item (Join-Path $src $file) $dir -Force
+    }}
 }}
 $bin = '"' + (Join-Path $dir 'duoray-helper.exe') + '" --service'
 New-Service -Name {SERVICE_NAME} -BinaryPathName $bin -DisplayName 'DUORAY TUN helper' -StartupType Automatic | Out-Null
 Start-Service -Name {SERVICE_NAME}
 "#,
-        src = quote(&src)
+        src = quote(&src),
+        files = files.map(|name| format!("'{name}'")).join(", "),
     );
     run_elevated(&script)
 }

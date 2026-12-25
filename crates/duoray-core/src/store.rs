@@ -673,6 +673,21 @@ mod tests {
     }
 
     #[test]
+    fn import_keeps_supported_tun_stacks_and_mtu() {
+        use crate::helper_proto::TunStack;
+        #[cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64")))]
+        assert_eq!(TunStack::AVAILABLE, &[TunStack::System, TunStack::Gvisor, TunStack::Mixed]);
+        for (name, stack) in [("gvisor", TunStack::Gvisor), ("mixed", TunStack::Mixed)] {
+            let settings: Settings = serde_json::from_value(serde_json::json!({
+                "tun_stack": name, "tun_mtu": 1420
+            })).unwrap();
+            let expected = if TunStack::AVAILABLE.contains(&stack) { stack } else { TunStack::System };
+            assert_eq!(settings.tun_stack, expected);
+            assert_eq!(settings.tun_mtu.bytes(), 1420);
+        }
+    }
+
+    #[test]
     fn keep_connected_is_off_unless_turned_on_again() {
         // Stores of 0.4.3–0.4.6 hold the old default under the old key.
         let old: Store = serde_json::from_str(r#"{"subscriptions": [], "settings": {"keep_connected": true}}"#).unwrap();

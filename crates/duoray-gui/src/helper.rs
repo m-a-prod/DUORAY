@@ -28,12 +28,15 @@ pub struct HelperSession {
     conn: BufReader<Conn>,
     pub version: String,
     pub protocol: u32,
+    /// Last acknowledged TUN upstream. A restarted Xray keeps the SOCKS
+    /// endpoint and credentials but needs a fresh Windows loop guard.
+    upstream: Option<SwitchRequest>,
 }
 
 impl HelperSession {
     pub fn open() -> Result<Self, OpenError> {
         let conn = connect().map_err(|_| OpenError::Missing)?;
-        let mut s = Self { conn: BufReader::new(conn), version: String::new(), protocol: 0 };
+        let mut s = Self { conn: BufReader::new(conn), version: String::new(), protocol: 0, upstream: None };
         match s.call(&Request::Hello) {
             // Earlier Unix helpers may remove existing routes on teardown,
             // even with the default System stack and a compatible protocol.
@@ -53,22 +56,52 @@ impl HelperSession {
     }
 
     pub fn start(&mut self, req: TunRequest) -> Result<String> {
-        match self.call(&Request::Start(req))? {
-            Response::Started { tun } => Ok(tun),
+        let request = Request::Start(req);
+        match self.call(&request)? {
+            Response::Started { tun } => {
+                if cfg!(any(windows, test)) && self.protocol >= helper_proto::PROTOCOL_SWITCH
+                    && let Request::Start(req) = request
+                {
+                    self.upstream = Some(SwitchRequest {
+                        socks: req.socks,
+                        user: req.user,
+                        pass: req.pass,
+                        bypass: req.bypass,
+                        apps: req.apps,
+                        ignore_pid: req.ignore_pid,
+                    });
+                }
+                Ok(tun)
+            }
             Response::Error { message } => bail!("{message}"),
             other => bail!("unexpected reply {other:?}"),
         }
     }
 
     pub fn switch(&mut self, req: SwitchRequest) -> Result<()> {
-        match self.call(&Request::Switch(req))? {
-            Response::Switched => Ok(()),
+        let request = Request::Switch(req);
+        match self.call(&request)? {
+            Response::Switched => {
+                if self.upstream.is_some() && let Request::Switch(req) = request {
+                    self.upstream = Some(req);
+                }
+                Ok(())
+            }
             Response::Error { message } => bail!("{message}"),
             other => bail!("unexpected reply {other:?}"),
         }
     }
 
+    pub fn refresh_proxy(&mut self, pid: u32) -> Result<()> {
+        let Some(req) = &self.upstream else { return Ok(()) };
+        if req.ignore_pid == Some(pid) {
+            return Ok(());
+        }
+        self.switch(SwitchRequest { ignore_pid: Some(pid), ..req.clone() })
+    }
+
     pub fn stop(&mut self) -> Result<()> {
+        self.upstream = None;
         match self.call(&Request::Stop)? {
             Response::Stopped => Ok(()),
             Response::Error { message } => bail!("{message}"),
@@ -103,6 +136,76 @@ impl HelperSession {
             .context(tr("помощник не отвечает"))?
             .context(tr("помощник закрыл соединение"))
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn proxy_restart_uses_only_the_last_acknowledged_upstream() {
+    use helper_proto::{AppsRequest, TunMtu, TunStack};
+
+    let (client, mut server) = Conn::pair().unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut session = HelperSession {
+        conn: BufReader::new(client),
+        version: String::new(),
+        protocol: helper_proto::PROTOCOL_SWITCH,
+        upstream: None,
+    };
+    let start = TunRequest {
+        socks: "127.0.0.1:1080".parse().unwrap(),
+        user: "initial".into(),
+        pass: "initial".into(),
+        bypass: vec![],
+        ipv6: false,
+        stack: TunStack::System,
+        mtu: TunMtu::default(),
+        apps: None,
+        route_private: false,
+        ignore_pid: Some(11),
+    };
+    let next = SwitchRequest {
+        socks: "127.0.0.1:2080".parse().unwrap(),
+        user: "next".into(),
+        pass: "next".into(),
+        bypass: vec!["192.0.2.1".parse().unwrap()],
+        apps: Some(AppsRequest {
+            only: true,
+            apps: vec!["app.exe".into()],
+            direct_socks: "127.0.0.1:2081".parse().unwrap(),
+        }),
+        ignore_pid: Some(22),
+    };
+    for reply in [
+        Response::Started { tun: "test".into() },
+        Response::Switched,
+        Response::Switched,
+        Response::Error { message: "failed".into() },
+        Response::Switched,
+        Response::Stopped,
+    ] {
+        helper_proto::write_msg(&mut server, &reply).unwrap();
+    }
+    session.start(start).unwrap();
+    session.refresh_proxy(11).unwrap();
+    session.refresh_proxy(12).unwrap();
+    session.switch(next.clone()).unwrap();
+    session.refresh_proxy(23).unwrap_err();
+    session.refresh_proxy(24).unwrap();
+    session.stop().unwrap();
+    session.refresh_proxy(25).unwrap();
+    drop(session);
+
+    let mut reader = BufReader::new(server);
+    let mut read = || helper_proto::read_msg::<_, Request>(&mut reader).unwrap();
+    assert!(matches!(read(), Some(Request::Start(_))));
+    assert!(matches!(read(), Some(Request::Switch(r)) if r.ignore_pid == Some(12) && r.user == "initial"));
+    for pid in [22, 23, 24] {
+        let Some(Request::Switch(actual)) = read() else { panic!("expected switch") };
+        let expected = SwitchRequest { ignore_pid: Some(pid), ..next.clone() };
+        assert_eq!(serde_json::to_value(actual).unwrap(), serde_json::to_value(expected).unwrap());
+    }
+    assert!(matches!(read(), Some(Request::Stop)));
+    assert!(read().is_none());
 }
 
 /// `a < b` for dotted numeric versions.
@@ -457,11 +560,10 @@ pub fn wait_ready(timeout: Duration) -> Result<(), OpenError> {
 /// Refuses to install a helper binary older than this app (e.g. after
 /// `cargo run -p duoray-gui`, which does not rebuild the helper): it would be
 /// reported as outdated again right after the password prompt.
-#[cfg(unix)]
-fn check_fresh(helper: &std::path::Path) -> Result<()> {
+pub(crate) fn check_fresh(helper: &std::path::Path) -> Result<()> {
     use std::io::Read;
     // Helpers before protocol 3 ignore the flag and try to serve: give up on them.
-    let mut child = std::process::Command::new(helper)
+    let mut child = crate::connection::hidden(&mut std::process::Command::new(helper))
         .arg("--protocol")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -482,6 +584,12 @@ fn check_fresh(helper: &std::path::Path) -> Result<()> {
     }
     let protocol: u32 = out.trim().parse().unwrap_or(0);
     if protocol < PROTOCOL {
+        #[cfg(windows)]
+        bail!(trf!(
+            "duoray-helper.exe устарел (протокол {protocol}, нужен {required}). Переустановите DUORAY.",
+            protocol = protocol, required = PROTOCOL
+        ));
+        #[cfg(unix)]
         bail!(
             "помощник рядом с DUORAY устарел (протокол {protocol}, нужен {PROTOCOL}). \
              Соберите его: cargo build --release -p duoray-helper"

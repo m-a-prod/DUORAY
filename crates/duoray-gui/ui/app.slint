@@ -1062,7 +1062,8 @@ component StackLane inherits HorizontalLayout {
 
 component StackDiagram inherits HorizontalLayout {
     in property <string> stack;
-    property <string> system: Platform.os == OperatingSystemType.macos ? "macOS" : "Linux";
+    property <string> system: Platform.os == OperatingSystemType.windows ? "Windows"
+        : Platform.os == OperatingSystemType.macos ? "macOS" : "Linux";
     height: 54px * Theme.text-scale;
     spacing: 8px;
     alignment: start;

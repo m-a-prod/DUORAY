@@ -2,7 +2,8 @@
 # Builds dist/DUORAY-Setup-<version>-<arch>.exe on macOS/Linux.
 # Usage: build.sh [x64|x86]   (default x64)
 # Needs: rustup targets x86_64/i686-pc-windows-msvc, cargo-xwin, llvm-tools
-# (llvm-lib/lld-link links in ~/.local/duoray-xtools), makensis.
+# (llvm-lib/lld-link links in ~/.local/duoray-xtools), makensis, jq,
+# Go with cgo and MinGW-w64 GCC for the target architecture.
 set -eu
 cd "$(dirname "$0")/../.."
 ARCH=${1:-x64}
@@ -25,7 +26,12 @@ case "$ARCH" in
     x86) export XWIN_ARCH=x86; export XWIN_CACHE_DIR="$HOME/Library/Caches/cargo-xwin-x86" ;;
 esac
 
-cargo xwin build --release --target "$TARGET" -p duoray-gui -p duoray-helper
+# Get the DLL from this exact build, even if Cargo cached several revisions.
+artifacts=$(mktemp)
+trap 'rm -f "$artifacts"' EXIT
+cargo xwin build --locked --release --target "$TARGET" -p duoray-gui -p duoray-helper \
+    --message-format=json-render-diagnostics > "$artifacts"
+netstack=$(jq -er 'select(.reason == "build-script-executed" and (.cfgs | index("duotun_gvisor"))) | .out_dir' "$artifacts")
 
 stage=packaging/windows/stage-$ARCH
 mkdir -p "$stage" dist
@@ -46,7 +52,9 @@ if [ ! -f "$stage/duoray-xray.exe" ] || [ "$(cat "$stage/xray.version" 2>/dev/nu
     echo "$XRAY_VERSION" > "$stage/xray.version"
     rm -rf "$tmp"
 fi
-cp "target/$TARGET/release/duoray.exe" "target/$TARGET/release/duoray-helper.exe" "$stage/"
+bin=${CARGO_TARGET_DIR:-target}/$TARGET/release
+cp "$bin/duoray.exe" "$bin/duoray-helper.exe" "$netstack/duotun_netstack.dll" "$stage/"
+cp ../DUOTUN/netstack/LICENSES.txt "$stage/LICENSE-netstack.txt"
 cp LICENSE "$stage/LICENSE.txt"
 cp LICENSE-EXCEPTION.md THIRD-PARTY-NOTICES.md THIRD-PARTY-CRATES.txt "$stage/"
 cp crates/duoray-gui/assets/fonts/OFL-NotoColorEmoji.txt "$stage/"

@@ -1644,8 +1644,11 @@ msgstr "the installer didn't start (code {p0})"
 msgid "не удалось запустить PowerShell"
 msgstr "couldn't start PowerShell"
 
-msgid "рядом с DUORAY нет duoray-helper.exe — переустановите программу"
-msgstr "there's no duoray-helper.exe next to DUORAY: reinstall the program"
+msgid "Рядом с DUORAY нет файла {file}. Переустановите программу."
+msgstr "{file} is missing from the DUORAY folder. Reinstall the app."
+
+msgid "duoray-helper.exe устарел (протокол {protocol}, нужен {required}). Переустановите DUORAY."
+msgstr "duoray-helper.exe is out of date (protocol {protocol}, requires {required}). Reinstall DUORAY."
 
 msgid "установка не удалась (код {code})"
 msgstr "installation failed (code {code})"

@@ -147,7 +147,9 @@ VPN, переподключитесь. В режиме системного пр
 | gVisor | TCP и входящие UDP-пакеты обрабатывает gVisor внутри DUOTUN. |
 | Mixed | TCP обрабатывает система, входящие UDP-пакеты — gVisor. |
 
-gVisor и Mixed доступны на macOS и Linux для arm64 и x86_64.
+gVisor и Mixed доступны на Windows (x64 и x86), macOS и Linux (arm64 и x86_64).
+Если в Windows остался старый помощник, при первом подключении с gVisor или
+Mixed DUORAY предложит переустановить его. Подтвердите запрос Windows.
 После обновления до 0.5.4 на macOS и Linux DUORAY предложит обновить
 системный помощник, если осталась предыдущая версия. Это нужно и для System,
 чтобы при отключении сохранялись ранее настроенные маршруты.
@@ -231,8 +233,8 @@ DUORAY показывает описания серверов из панели.
 ## Сборка из исходников
 
 Для сборки нужны Rust (stable) и [DUOTUN](https://github.com/m-a-prod/DUOTUN)
-версии 0.3.1 в соседнем каталоге. При сборке помощника для macOS и Linux
-на arm64 и x86_64 также нужны Go 1.23.1 или новее с cgo и компилятор C.
+версии 0.4.0 в соседнем каталоге. Для сборки помощника на поддерживаемых
+платформах нужны Go 1.23.1 или новее с cgo и компилятор C для целевой платформы.
 
 ```sh
 git clone https://github.com/m-a-prod/DUOTUN.git
@@ -256,7 +258,9 @@ cargo run --release -p duoray-gui
 
 Установщик Windows собирается на Linux или macOS: нужны `cargo-xwin`, цели
 `x86_64-pc-windows-msvc` / `i686-pc-windows-msvc`, LLVM (`llvm-lib`, `lld-link`)
-и NSIS (`makensis`). Скрипты загружают официальный Xray-core с проверкой SHA-256.
+и NSIS (`makensis`), а также `jq` и GCC из MinGW-w64 для целевой архитектуры.
+Установщик кладёт `duotun_netstack.dll` рядом с `duoray-helper.exe`.
+Скрипты загружают официальный Xray-core с проверкой SHA-256.
 Релизные сборки для всех платформ выполняет GitHub Actions
 (`.github/workflows/release.yml`).
 

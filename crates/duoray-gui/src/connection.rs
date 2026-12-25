@@ -549,7 +549,10 @@ pub fn connect(
                         on_uplink_change();
                     }
                 }
-                let exited = xray.lock().unwrap().try_wait();
+                let (pid, exited) = {
+                    let mut child = xray.lock().unwrap();
+                    (child.id(), child.try_wait())
+                };
                 if let Ok(Some(status)) = exited {
                     if gone(&closing) {
                         return;
@@ -560,24 +563,23 @@ pub fn connect(
                     if !others.is_empty() {
                         why = trf!("{why} | другие VPN: {p0}", why = why, p0 = others.join(", "));
                     }
-                    if kill_switch {
-                        if restart_xray(&xray, &r, &closing) {
-                            crate::diag::log(format!("kill switch: xray stopped ({status}), started again"));
-                            continue;
-                        }
-                        return on_failure(why, true);
-                    }
-                    // Windows reports show xray ending with code 1 and nothing in
-                    // its log, killed from outside: started again, the tunnel
-                    // stays up. A config xray keeps dying on gives up after three
-                    // restarts in ten minutes.
+                    // Without a kill switch, give up after three restarts in ten minutes.
                     restarts.retain(|t| t.elapsed() < Duration::from_secs(600));
-                    if restarts.len() < 3 && restart_xray(&xray, &r, &closing) {
-                        restarts.push(Instant::now());
-                        crate::diag::auto("xray_restarted", &why);
-                        continue;
+                    if !kill_switch && restarts.len() >= 3 {
+                        return on_failure(why, false);
                     }
-                    return on_failure(why, false);
+                    match restart_xray(&xray, pid, &r, &closing, helper.as_ref()) {
+                        Restart::Superseded => continue,
+                        Restart::Failed => return on_failure(why, kill_switch),
+                        Restart::Ready if kill_switch => {
+                            crate::diag::log(format!("kill switch: xray stopped ({status}), started again"));
+                        }
+                        Restart::Ready => {
+                            restarts.push(Instant::now());
+                            crate::diag::auto("xray_restarted", &why);
+                        }
+                    }
+                    continue;
                 }
                 let Some(helper) = &helper else { continue };
                 let status = helper.lock().unwrap().status();
@@ -784,17 +786,14 @@ impl Connection {
     /// so it never sees the old process exit.
     pub fn xray_restarter(&self) -> impl FnOnce() -> Result<()> + Send + 'static {
         let (xray, respawn) = (self.xray.clone(), self.respawn.clone());
+        let (helper, closing, socks) = (self.helper.clone(), self.closing.clone(), self.socks);
         move || {
             let mut child = xray.lock().unwrap();
             let r = respawn.lock().unwrap().clone();
-            let _ = child.kill();
-            let _ = child.wait();
-            let mut fresh = spawn_xray(&r.config, &r.log, r.assets.as_deref())?;
-            let _ = std::fs::write(&r.pid_file, fresh.id().to_string());
-            let ready = wait_listening(r.socks, &mut fresh, Duration::from_secs(20), None);
-            // Keep it even if not ready yet: the watchdog reports a dead one.
-            *child = fresh;
-            ready.map_err(|e| e.context(log_tail(&r.log)))
+            if closing.load(Ordering::SeqCst) || r.socks != socks {
+                return Ok(());
+            }
+            r.replace(&mut child, &closing, helper.as_ref(), Duration::from_secs(20))
         }
     }
 
@@ -816,6 +815,7 @@ impl Connection {
         }
         let (t, respawn, xray) = (self.tunnel.clone(), self.respawn.clone(), self.xray.clone());
         let (user, pass, lists) = (self.user.clone(), self.pass.clone(), geo.lists());
+        let (helper, closing, socks) = (self.helper.clone(), self.closing.clone(), self.socks);
         Some(move || {
             let r = respawn.lock().unwrap().clone();
             let geo_data = GeoData::load(r.assets.as_deref(), Some(&lists));
@@ -832,15 +832,13 @@ impl Connection {
             if let Some(api) = t.api {
                 balancer::add_api(&mut rt.config, api);
             }
-            write_private(&r.config, &serde_json::to_vec_pretty(&rt.config)?)?;
             let mut child = xray.lock().unwrap();
-            let _ = child.kill();
-            let _ = child.wait();
-            let mut fresh = spawn_xray(&r.config, &r.log, r.assets.as_deref())?;
-            let _ = std::fs::write(&r.pid_file, fresh.id().to_string());
-            let ready = wait_listening(r.socks, &mut fresh, Duration::from_secs(20), None);
-            *child = fresh;
-            ready.map_err(|e| e.context(log_tail(&r.log)))?;
+            // A disconnect or server switch may have won while building the config.
+            if closing.load(Ordering::SeqCst) || respawn.lock().unwrap().socks != socks {
+                return Ok(None);
+            }
+            write_private(&r.config, &serde_json::to_vec_pretty(&rt.config)?)?;
+            r.replace(&mut child, &closing, helper.as_ref(), Duration::from_secs(20))?;
             Ok(Some(rt.warnings))
         })
     }
@@ -866,27 +864,66 @@ impl Connection {
     }
 }
 
-/// Kill switch: xray died while the tunnel is up. Starts it again from the same
-/// config (port and credentials unchanged), three tries; `false` if it would
-/// not listen. The TUN stays up all the while, so nothing leaks meanwhile.
-fn restart_xray(xray: &Mutex<Child>, r: &Respawn, closing: &std::sync::atomic::AtomicBool) -> bool {
-    for attempt in 0..3 {
-        if closing.load(std::sync::atomic::Ordering::SeqCst) {
-            return false;
+impl Respawn {
+    // Called under the child lock, just like a hot server switch. The new
+    // child stays owned even on a timeout so the watchdog can observe it.
+    fn replace(
+        &self,
+        child: &mut Child,
+        closing: &AtomicBool,
+        helper: Option<&Arc<Mutex<HelperSession>>>,
+        timeout: Duration,
+    ) -> Result<()> {
+        let _ = child.kill();
+        let _ = child.wait();
+        *child = spawn_xray(&self.config, &self.log, self.assets.as_deref())?;
+        let _ = std::fs::write(&self.pid_file, child.id().to_string());
+        wait_listening(self.socks, child, timeout, Some(closing))
+            .map_err(|e| e.context(log_tail(&self.log)))?;
+        if let Some(helper) = helper
+            && let Err(err) = helper.lock().unwrap().refresh_proxy(child.id())
+        {
+            // Older helpers can still rediscover the proxy by executable path.
+            crate::diag::log(format!("TUN proxy PID refresh failed: {err}"));
         }
+        Ok(())
+    }
+}
+
+enum Restart {
+    Ready,
+    Superseded,
+    Failed,
+}
+
+/// Retry a stopped Xray without bringing down the tunnel.
+fn restart_xray(
+    xray: &Mutex<Child>,
+    exited_pid: u32,
+    r: &Respawn,
+    closing: &AtomicBool,
+    helper: Option<&Arc<Mutex<HelperSession>>>,
+) -> Restart {
+    let mut expected = exited_pid;
+    for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_secs(2));
         }
-        let Ok(mut fresh) = spawn_xray(&r.config, &r.log, r.assets.as_deref()) else { continue };
-        let _ = std::fs::write(&r.pid_file, fresh.id().to_string());
-        if wait_listening(r.socks, &mut fresh, Duration::from_secs(10), None).is_ok() {
-            *xray.lock().unwrap() = fresh;
-            return true;
+        let mut child = xray.lock().unwrap();
+        if closing.load(Ordering::SeqCst) || child.id() != expected {
+            return Restart::Superseded;
         }
-        let _ = fresh.kill();
-        let _ = fresh.wait();
+        if r.replace(&mut child, closing, helper, Duration::from_secs(10)).is_ok() {
+            return Restart::Ready;
+        }
+        expected = child.id();
+        let _ = child.kill();
+        let _ = child.wait();
+        if closing.load(Ordering::SeqCst) {
+            return Restart::Superseded;
+        }
     }
-    false
+    Restart::Failed
 }
 
 /// Points a fresh config's SOCKS inbounds at the port and credentials the
@@ -912,18 +949,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn custom_mtu_requires_a_new_helper_only_in_tun_mode() {
+    fn only_request_the_helper_features_used_by_the_tunnel() {
         let mut opts = Options::default();
         assert_eq!(opts.required_protocol(false, false), 0);
-        opts.stack = TunStack::Mixed;
-        assert_eq!(opts.required_protocol(true, true), PROTOCOL_STACK);
+        assert_eq!(opts.required_protocol(true, true), PROTOCOL_PRIVATE);
         opts.mtu = TunMtu::try_from(1400).unwrap();
-        assert_eq!(opts.required_protocol(true, true), PROTOCOL_MTU);
-        opts.stack = TunStack::System;
         assert_eq!(opts.required_protocol(false, false), PROTOCOL_MTU);
-        opts.proxy_port = Some(10808);
+        let stack_protocol: u32 = if cfg!(windows) { 9 } else { 7 };
         let proxy_protocol = if cfg!(target_os = "macos") { duoray_core::helper_proto::PROTOCOL_PROXY } else { 0 };
-        assert_eq!(opts.required_protocol(false, false), proxy_protocol);
+        for stack in [TunStack::Gvisor, TunStack::Mixed] {
+            let mut opts = Options { stack, ..Options::default() };
+            assert_eq!(opts.required_protocol(false, false), stack_protocol);
+            opts.mtu = TunMtu::try_from(1400).unwrap();
+            assert_eq!(opts.required_protocol(true, true), stack_protocol.max(PROTOCOL_MTU));
+            if TunStack::AVAILABLE.contains(&stack) {
+                assert!(opts.required_protocol(true, true) <= duoray_core::helper_proto::PROTOCOL);
+            }
+            opts.proxy_port = Some(10808);
+            assert_eq!(opts.required_protocol(true, true), proxy_protocol);
+        }
     }
 
     #[test]
