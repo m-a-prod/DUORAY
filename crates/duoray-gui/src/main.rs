@@ -2161,7 +2161,8 @@ fn apply_routing(ui: &AppWindow, app: &Shared) {
         diag::log("routing: tunnel settings changed, reconnecting");
         return reconnect(ui, app);
     };
-    let generation = st.conn_gen;
+    // A hot server switch keeps conn_gen but replaces the SOCKS endpoint.
+    let (generation, socks) = (st.conn_gen, conn.socks);
     st.xray_restarting = true;
     drop(st);
     let (ui_weak, app) = (ui.as_weak(), app.clone());
@@ -2170,7 +2171,7 @@ fn apply_routing(ui: &AppWindow, app: &Shared) {
         let _ = ui_weak.upgrade_in_event_loop(move |ui| {
             let mut st = app.lock().unwrap();
             st.xray_restarting = false;
-            if st.conn_gen != generation {
+            if st.conn_gen != generation || st.conn.as_ref().is_none_or(|c| c.socks != socks) {
                 return;
             }
             match result {
@@ -3528,7 +3529,8 @@ fn restart_hysteria_if_due(ui: &AppWindow, app: &Shared) {
         return;
     }
     let job = conn.xray_restarter();
-    let generation = st.conn_gen;
+    // A hot server switch keeps conn_gen but replaces the SOCKS endpoint.
+    let (generation, socks) = (st.conn_gen, conn.socks);
     st.xray_restarting = true;
     drop(st);
     let (ui_weak, app) = (ui.as_weak(), app.clone());
@@ -3537,10 +3539,10 @@ fn restart_hysteria_if_due(ui: &AppWindow, app: &Shared) {
         let _ = ui_weak.upgrade_in_event_loop(move |ui| {
             let mut st = app.lock().unwrap();
             st.xray_restarting = false;
-            st.xray_started = Some(std::time::Instant::now());
-            if st.conn_gen != generation {
+            if st.conn_gen != generation || st.conn.as_ref().is_none_or(|c| c.socks != socks) {
                 return;
             }
+            st.xray_started = Some(std::time::Instant::now());
             let msg = match result {
                 Ok(()) => tr("Hysteria2 перезапущена").to_string(),
                 Err(e) => trf!("Перезапуск Hysteria2 не удался: {p0}", p0 = first_line(&format!("{e:#}"))),
